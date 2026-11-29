@@ -1,0 +1,24 @@
+# 对照现有能力并定义 File-first Project Memory 增量
+
+## Why
+
+Issue #69 的 Markdown+Git/Project Resolver 与现有 JSON Gateway 和 SQLite experience pipeline 需要明确兼容边界。
+IOG2-10 / #75 先交付可审查设计，避免重复身份注册、双权威或把未信任会话自动升级为长期事实。
+
+## What Changes
+
+- 增加 #69 V1 代码/规范/离线测试/历史真实运行证据矩阵。
+- 提议统一 capture/recall 的稳定项目解析及 exact authorization 边界。
+- 提议 Markdown 权威 + 现有 Gateway 的逐项目迁移、单写入者、备份回滚和重建约束。
+- 定义 A Resolver → B 手动候选 → C file-first 迁移/检索 → D 原生验收的纵向切片，V2/V3 暂缓。
+
+这是设计提案；不在本次实现任何 capability，不改变现行主规范或运行时行为。
+
+## Impact
+
+- 设计证据：`docs/research/issue75-file-first-memory-design.md`。
+- 提案能力：`file-first-project-memory`，后续实施前仍需人工审定细节和对应切片规范。
+- 兼容约束：沿用 `internal/memory` owner、Gateway、现有 registry ID，保留 JSON/SQLite/Mem0 原有用户行为。
+- 无业务代码、存储、Hook、外部依赖或全局配置变更；无自动合并。
+
+Refs #75；路线图 #69/#7，兼容 #23/#56，仅继承 #35 的知识信任部分。
