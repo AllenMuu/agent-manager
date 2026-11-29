@@ -75,10 +75,12 @@ The Web UI is included with the CLI; stop it with `Ctrl+C`.
 ## How activation works
 
 - **Skill repository** — the authoritative, configurable local collection at `~/.agent-manager/skills`. Each stable Skill identity stores version directories and `metadata.json`; selected Skills are materialized into agent-owned paths. `~/.agents/skills` is an explicit copy-import source only, never an implicit fallback.
-- **Project activation** — selected skills appear in a repository's agent-recognized skill location (`.claude/skills/<id>`, `.codex/skills/<id>`, or `.pi/skills/<id>`) as absolute soft links into the library. Activation is machine-local by design: it is not a committed manifest and is not portable between machines.
-- **Global activation** — selected skills appear in the current user's agent-level Skill directory as absolute soft links into the library. `--global` is explicit and cannot be combined with `--project`; global links can be listed, removed, and undone with the same guarded journal behavior.
+- **Project activation** — selected versions are materialized at the adapter's project paths: `.claude/skills/<id>`, `.codex/skills/<id>`, or `.pi/skills/<id>`. `auto` (default) tries an absolute soft link first and copies only when link creation is unavailable; `symlink-only` requires a link, and `copy-only` copies the validated Skill tree. Activation is machine-local, with no committed manifest or automatic multi-machine synchronization.
+- **Global activation** — the same modes apply in the current user's agent-level Skill directory. `--global` is explicit and cannot be combined with `--project`; managed links and journal-owned copies can be listed, removed, and undone through the scoped journal, subject to current-state validation.
 - **Target agents** — Claude Code, Codex, and Pi have registered Skill adapters. Pi supports Skill placement only; its native layout has no verified SubAgent definition format, so SubAgent installation for Pi is reported as unsupported without a write. A project can activate the same Skill for multiple agents.
 - **Global Operator baseline** — `init` installs or updates the minimal Operator Skill. Other global Skills are managed explicitly with `install --global`, `list --global`, `remove --global`, and `undo --global`.
+
+These are the current adapter placements, not a guarantee of discovery by every Agent version or configuration. Hermes has no registered adapter yet. See the [four-Agent capability and environment audit](docs/research/issue76-skill-capability-matrix.md) for native discovery rules, configuration overrides, Web gaps, and unverified WSL scenarios. Codex's current documentation uses `.agents/skills`; the local Codex 0.172.0 probe also discovered the existing `.codex/skills` project placements.
 
 ## Build
 
@@ -109,13 +111,16 @@ The build compiles one React client from `web/index.html` into
 
 ## Configuration
 
-Agent Manager reads a small YAML file with the Skill library location:
+Agent Manager reads machine-local settings from `~/.agent-manager/config.yaml` by default, or from `--config <path>`:
 
 ```yaml
-  library: ~/.agent-manager/skills
+library: ~/.agent-manager/skills
+sync_mode: auto # auto | symlink-only | copy-only
 ```
 
-Pass it with `--config <path>`; without it the default `~/.agent-manager/skills` is used. A custom library path replaces that default for the command and is never merged with other locations.
+When no library is configured, Agent Manager uses `~/.agent-manager/skills`. A custom library path replaces that default for the command and is never merged with other locations.
+
+The Web console's Storage & Sync page saves the same three modes for future Global and Project activations. Saving a mode does not convert existing installations. Preview and confirm **Resync** for one scope to update journal-managed activations; its scoped Undo restores their recorded before-state if the destinations still match. Unmanaged and orphaned entries are not adopted by Resync. Copies do not automatically follow later library changes. See the [existing synchronization contract](openspec/specs/project-skill-installation/spec.md).
 
 The legacy Memory foundation optionally accepts one file-backed provider with
 read-only discovery. Only an external reference is stored; the referenced file
