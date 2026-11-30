@@ -71,6 +71,8 @@ type Server struct {
 	listen                     func(string, string) (net.Listener, error)
 	beforeJournalDirectorySync func() error
 	beforeDirectoryOpen        func()
+	beforeDirectoryParentOpen  func()
+	beforeDirectoryResponse    func()
 	beforeDirectoryReadlink    func()
 	afterDirectoryReadlink     func()
 }

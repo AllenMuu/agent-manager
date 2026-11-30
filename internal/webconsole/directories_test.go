@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -44,7 +45,24 @@ func TestDirectoryBrowseConfinedAndReadOnly(t *testing.T) {
 	if root.Parent != "" || strings.Contains(mustJSON(t, root), "secret.txt") || strings.Contains(mustJSON(t, root), outside) {
 		t.Fatalf("unexpected root listing: %+v", root)
 	}
+	if runtime.GOOS == "windows" {
+		if !root.Skipped {
+			t.Fatal("Windows should report skipped links")
+		}
+		for _, entry := range root.Entries {
+			if entry.Name == "rel" || entry.Name == "abs" {
+				t.Fatalf("unsupported link listed: %s", entry.Name)
+			}
+		}
+	}
 	for _, name := range []string{"rel", "abs"} {
+		if runtime.GOOS == "windows" {
+			r := request(t, s, http.MethodGet, "/api/v1/directories?path="+url.QueryEscape(filepath.Join(home, name)), "")
+			if r.Code == http.StatusOK {
+				t.Fatalf("Windows custom link unexpectedly accepted: %s", name)
+			}
+			continue
+		}
 		v := get(filepath.Join(home, name))
 		if v.Current != filepath.Join(home, "inside") {
 			t.Fatalf("%s resolved to %s", name, v.Current)
@@ -116,6 +134,9 @@ func TestDirectoryBrowseAuthenticationPrecedesEnumeration(t *testing.T) {
 }
 
 func TestDirectoryBrowsePreservesLinkDotDot(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows custom link resolution is unsupported")
+	}
 	s := newTestServer(t)
 	h := s.homeDir
 	for _, p := range []string{"a", "a/b", "c"} {
@@ -267,7 +288,11 @@ func TestDirectoryBrowseChainsAndUnreadable(t *testing.T) {
 	if err := json.Unmarshal(r.Body.Bytes(), &got); err != nil {
 		t.Fatal(err)
 	}
-	if r.Code != 200 || got.Current != filepath.Join(h, "inside") {
+	if runtime.GOOS == "windows" {
+		if r.Code == http.StatusOK {
+			t.Fatal("Windows custom link chain unexpectedly accepted")
+		}
+	} else if r.Code != 200 || got.Current != filepath.Join(h, "inside") {
 		t.Fatalf("chain: %d %+v", r.Code, got)
 	}
 	if f, err := os.Open(filepath.Join(h, "locked")); err == nil {
@@ -317,5 +342,73 @@ func TestDirectoryInitialLocationAndNoMutation(t *testing.T) {
 				t.Fatal("browse mutated session state")
 			}
 		})
+	}
+}
+
+func TestDirectoryBrowseRejectsOriginalLinkReplacedBeforeFinalOpen(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows rejects links before final open")
+	}
+	s := newTestServer(t)
+	h := s.homeDir
+	link := filepath.Join(h, "alias")
+	if err := os.Mkdir(filepath.Join(h, "target"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("target", link); err != nil {
+		t.Skip(err)
+	}
+	s.beforeDirectoryOpen = func() {
+		s.beforeDirectoryOpen = nil
+		if err := os.Remove(link); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink("missing", link); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r := request(t, s, http.MethodGet, "/api/v1/directories?path="+url.QueryEscape(link), "")
+	if r.Code == http.StatusOK {
+		t.Fatalf("replaced link accepted: %s", r.Body.String())
+	}
+}
+
+func TestDirectoryBrowseOrdinaryDirectories(t *testing.T) {
+	s := newTestServer(t)
+	child := filepath.Join(s.homeDir, "ordinary")
+	if err := os.Mkdir(child, 0700); err != nil {
+		t.Fatal(err)
+	}
+	r := request(t, s, http.MethodGet, "/api/v1/directories?path="+url.QueryEscape(child), "")
+	if r.Code != 200 {
+		t.Fatalf("ordinary directory rejected: %d %s", r.Code, r.Body.String())
+	}
+}
+
+func TestDirectoryBrowseRejectsLinkReplacedBeforeResponse(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows rejects custom links")
+	}
+	s := newTestServer(t)
+	h := s.homeDir
+	link := filepath.Join(h, "alias")
+	if err := os.Mkdir(filepath.Join(h, "target"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("target", link); err != nil {
+		t.Fatal(err)
+	}
+	s.beforeDirectoryResponse = func() {
+		s.beforeDirectoryResponse = nil
+		if err := os.Remove(link); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink("missing", link); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r := request(t, s, http.MethodGet, "/api/v1/directories?path="+url.QueryEscape(link), "")
+	if r.Code == 200 {
+		t.Fatalf("replaced link accepted: %s", r.Body.String())
 	}
 }

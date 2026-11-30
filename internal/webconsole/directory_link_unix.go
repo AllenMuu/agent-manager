@@ -4,15 +4,16 @@ package webconsole
 
 import (
 	"errors"
-	"golang.org/x/sys/unix"
 	"os"
 	"strings"
 	"syscall"
+
+	"golang.org/x/sys/unix"
 )
 
 func directoryPlatformSupported() bool { return true }
 func readDirectoryLink(parent *os.File, name string, expected os.FileInfo) (string, error) {
-	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, "/\\") {
+	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, "/\x00") {
 		return "", errDirectory
 	}
 	var before, after unix.Stat_t
@@ -52,4 +53,8 @@ func readDirectoryLink(parent *os.File, name string, expected os.FileInfo) (stri
 		return string(b[:n]), nil
 	}
 	return "", errDirectory
+}
+
+func openBrowseDirectory(root *os.Root, name string) (*os.File, error) {
+	return root.OpenFile(name, unix.O_RDONLY|unix.O_DIRECTORY, 0)
 }
