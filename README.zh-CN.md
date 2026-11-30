@@ -147,7 +147,7 @@ npm run build
 
 | 领域 | 能力 |
 |---|---|
-| **Skills** | 在 `~/.agent-manager/skills` 维护带版本和来源信息的本地 Skill 仓库；显式预览并确认复制旧库；只向 Claude Code、Codex、Pi 的项目或全局目标目录物化选中的版本；激活是机器本地符号链接。 |
+| **Skills** | 在 `~/.agent-manager/skills` 维护带版本和来源信息的本地 Skill 仓库；显式预览并确认导入旧库；向 Claude Code、Codex、Pi 的项目或全局目标目录物化选中的版本；支持 `auto`（默认）、`symlink-only`、`copy-only`。 |
 | **SubAgent** | 以 Agent Manager 下的版本化 YAML 作为规范来源；支持检查和验证，通过适配器安装到受支持的代理。Pi 当前没有已验证的原生 SubAgent 格式。 |
 | **跨代理工作流** | 用版本化任务工件组织 intent、spec、plan、implementation、verification 和 lessons；提供角色契约和上下文打包。由外部代理或人工完成任务，Agent Manager 不会启动代理。 |
 | **共享 Memory** | 可配置现有的本地文件型提供器；状态检查只读，写入必须显式调用 `memory promote` 并确认。当前没有代理原生 Memory 集成。 |
@@ -155,7 +155,9 @@ npm run build
 | **评估** | 使用确定性本地规则评估外部代理生成的响应文件或治理事件，不启动代理，也不依赖 LLM 裁判。 |
 | **Web 控制台** | 通过带会话令牌的本地网页界面查看目录、诊断和操作计划；写操作仍需单独确认。 |
 
-Skill 激活是机器本地状态，不会生成可提交的项目清单，也不会自动同步到其他机器。`install --global`、`list --global`、`remove --global` 和 `undo --global` 显式管理当前用户的全局链接；`init` 管理全局 Operator Skill。项目激活仍只影响选定项目。
+Skill 激活是机器本地状态，不会生成可提交的项目清单，也不会自动同步到其他机器。`auto` 优先建立指向选定版本的绝对软链接，仅在链接创建不可用时回退复制；`symlink-only` 要求软链接；`copy-only` 复制经过校验的 Skill 目录。托管副本的归属由 operation journal 记录，不能仅凭内容相同认定归属。`install --global`、`list --global`、`remove --global` 和 `undo --global` 显式管理当前用户的全局激活；`init` 管理全局 Operator Skill。项目激活仍只影响选定项目。
+
+当前项目适配路径为 `.claude/skills/<id>`、`.codex/skills/<id>`、`.pi/skills/<id>`，不代表所有 Agent 版本及配置都必然发现它们。Hermes 尚无注册适配器。Codex 当前官方文档使用 `.agents/skills`，本机 Codex 0.172.0 也识别旧 `.codex/skills` 项目路径。原生目录、配置覆盖、Web 缺口及尚未实测的 WSL 范围见[四 Agent 能力与环境核查](docs/research/issue76-skill-capability-matrix.md)。
 
 ## 配置
 
@@ -165,9 +167,12 @@ Skill 激活是机器本地状态，不会生成可提交的项目清单，也�
 
 ```yaml
 library: ~/.agent-manager/skills
+sync_mode: auto # auto | symlink-only | copy-only
 ```
 
 显式配置的路径会完全替代默认路径，不会与其他 Skill 目录合并。需要迁移旧库时，使用 `agent-manager skill import`；它不会自动搜索、删除旧文件或改写已有项目链接。
+
+默认配置文件为 `~/.agent-manager/config.yaml`。Web“存储与同步”保存同一组模式，供后续 Global/Project 激活使用；保存设置不改变已有激活。**Resync** 针对一个作用域预览并确认转换经验证的托管激活，并写入该作用域日志：包括无历史 journal 但指向当前配置库有效版本的绝对链接；副本则必须有匹配的 journal 归属和指纹证据。未管理、已变化和孤立目标不纳入转换。Web Resync Undo 要求该 scope 最新操作仍为该次 Skill Resync，且目标仍符合日志后态，才恢复准确前态。副本不会自动跟随库内容变化，更新需显式操作。详见[现行同步规范](openspec/specs/project-skill-installation/spec.md)。
 
 ### 共享 Memory 提供器
 

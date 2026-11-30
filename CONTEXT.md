@@ -39,16 +39,29 @@ The minimal Operator Skill installed by `init` for safe Agent Manager use. Other
 _Avoid_: global library, auto-loaded library
 
 **Global activation**:
-The current user's selected managed Skill version represented by an absolute soft link in one target agent's global Skill directory.
+The current user's selected managed Skill version materialized in one target agent's global Skill directory according to the configured sync mode. A valid absolute link into the configured library can be recognized without a prior journal entry; a managed copy requires matching journal ownership and fingerprint evidence. Confirmed operations are written to the scoped journal.
 _Avoid_: global baseline, global sync
 
 **Project activation**:
-The resulting installation of selected managed skills for one repository, represented by their project-local soft links rather than a committed manifest.
+The resulting installation of selected managed skills for one repository, represented by project-local materializations rather than a committed manifest. The configured sync mode selects absolute links or journal-owned copies.
 _Avoid_: project configuration, project sync
 
 **Managed skill**:
 A Skill whose Project or Global activation is controlled by Agent Manager from the Skill library.
-_Avoid_: copied skill, local skill
+_Avoid_: ownership inferred from matching content, local skill
+
+**Sync mode**:
+The machine-local `sync_mode` setting: `auto` (default, absolute link first with copy fallback for unavailable link creation), `symlink-only`, or `copy-only`. Saving the setting affects future activations and updates, not existing destinations. It does not bypass confirmation, conflict checks, or filesystem permissions.
+_Avoid_: replication policy, automatic source synchronization
+
+**Managed materialization**:
+An absolute soft link to a selected library version, or a validated copy recorded as Agent Manager-owned in the applicable operation journal. A matching unmanaged directory does not become managed merely because its content matches a library version.
+_Avoid_: any copy, ownership by checksum alone
+
+**Resync**:
+An explicitly previewed and confirmed conversion of verified managed activations within one Global or Project scope to the saved sync mode, recorded in that scope's journal. Eligible activations include absolute links to valid versions in the configured library even without a prior journal entry; copies require matching journal ownership and fingerprints. It preserves selected version bindings and excludes unmanaged, changed, and orphaned destinations. Web Resync Undo requires the latest operation in that scope still to be that Skill Resync and its recorded after-state to match. It does not import source changes or move Skills between scopes.
+Current behavior also admits manually created absolute links to valid library versions. Whether to retain that eligibility is pending human confirmation; this audit does not change the behavior.
+_Avoid_: background sync, upstream update, reconciliation
 
 **Project skill**:
 A skill placed in a repository's agent-recognized skill location. It may be unmanaged and remain independent, or be converted into a managed skill.
@@ -63,7 +76,7 @@ The explicit conversion of one managed project skill into an independent project
 _Avoid_: detach, local override
 
 **Target agent**:
-An agent integration selected to receive Global or Project managed-Skill soft links. Each scope may select multiple target agents.
+An agent integration selected to receive Global or Project managed-Skill materializations. Each scope may select multiple target agents. Native discovery support is version- and configuration-specific; a generated path alone does not prove discovery.
 _Avoid_: platform, provider
 
 **Operator skill**:
@@ -106,7 +119,7 @@ The explicit global operation that verifies the CLI and installs or updates Oper
 _Avoid_: setup, bootstrap
 
 **Environment activation**:
-The machine-local presence of managed-skill soft links in a project. It is intentionally not a portable or Git-versioned project declaration.
+The machine-local presence of managed-skill materializations in a project. It is intentionally not a portable or Git-versioned project declaration.
 _Avoid_: checked-in activation, project state
 
 **Reconciliation**:
