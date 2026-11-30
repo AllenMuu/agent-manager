@@ -131,6 +131,62 @@ func TestApplyIsSessionScopedAndRejectsStalePlan(t *testing.T) {
 	}
 }
 
+func TestApplyRejectsReplacedProjectRoot(t *testing.T) {
+	library := t.TempDir()
+	writeSkill(t, library, "known")
+	parent := t.TempDir()
+	project := filepath.Join(parent, "project")
+	if err := os.Mkdir(project, 0755); err != nil {
+		t.Fatal(err)
+	}
+	svc := installation.New(library)
+	preview, err := svc.Preview("session", installation.Request{Project: project, SkillIDs: []string{"known"}, Targets: []adapter.Target{adapter.Codex}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(project, project+"-old"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(project, 0755); err != nil {
+		t.Fatal(err)
+	}
+	result, err := svc.Apply("session", preview.ID)
+	if err == nil && !result.Stale {
+		t.Fatalf("replaced project accepted: %#v", result)
+	}
+	if _, err := os.Lstat(filepath.Join(project, ".codex")); !os.IsNotExist(err) {
+		t.Fatalf("replaced project modified: %v", err)
+	}
+}
+
+func TestApplyRejectsReplacedExistingPlacementParent(t *testing.T) {
+	library := t.TempDir()
+	writeSkill(t, library, "known")
+	project := t.TempDir()
+	config := filepath.Join(project, ".codex")
+	if err := os.Mkdir(config, 0755); err != nil {
+		t.Fatal(err)
+	}
+	svc := installation.New(library)
+	preview, err := svc.Preview("session", installation.Request{Project: project, SkillIDs: []string{"known"}, Targets: []adapter.Target{adapter.Codex}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(config, config+"-old"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(config, 0755); err != nil {
+		t.Fatal(err)
+	}
+	result, err := svc.Apply("session", preview.ID)
+	if err == nil && !result.Stale {
+		t.Fatalf("replaced parent accepted: %#v", result)
+	}
+	if _, err := os.Lstat(filepath.Join(config, "skills")); !os.IsNotExist(err) {
+		t.Fatalf("replaced parent modified: %v", err)
+	}
+}
+
 func TestApplyRejectsStaleGlobalPlanWithoutChangingUnmanagedDestination(t *testing.T) {
 	library := t.TempDir()
 	writeSkill(t, library, "known")
