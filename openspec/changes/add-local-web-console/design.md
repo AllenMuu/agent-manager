@@ -28,7 +28,7 @@ The UI is a Vite-built React/TypeScript single-page app. Vite writes production 
 
 Generate 32 random bytes per process and use their hex encoding as the bearer token. The CLI prints an entry URL whose token is in the fragment; the browser copies it into tab-scoped `sessionStorage` and removes the fragment from the address bar. API calls send `Authorization: Bearer …`. The server compares tokens in constant time, validates any supplied Origin against the exact loopback origin, requires that origin on state-changing requests, rejects cross-site Fetch Metadata, emits no CORS permission headers, and sets restrictive content security and cache headers. The token never appears in HTTP request paths or server logs.
 
-Only project registration accepts a path. It requires authentication, canonicalizes the user-submitted directory once, and creates one random project ID for the session. Every other route uses server-held project state and accepts only Skill identifiers, target-agent identifiers, or opaque plan IDs. No route opens an arbitrary browser-supplied path.
+Project registration requires authentication, canonicalizes the submitted directory once, and creates one random project ID for the session. The read-only directory browser described by browse-project-directories also accepts a path, constrained to the fixed Home root. Other routes use server-held project state and accept only Skill identifiers, target-agent identifiers, or opaque plan IDs. No route provides arbitrary browser-supplied file reads.
 
 ### Read-model composition
 

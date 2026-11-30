@@ -1,0 +1,8 @@
+.browser { margin: 1rem 0; min-width: 0; }
+.browser button { cursor: pointer; padding: .55rem .8rem; max-width: 100%; overflow-wrap: anywhere; }
+.content { margin-top: .75rem; padding: 1rem; border: 1px solid #aaa; border-radius: .5rem; min-width: 0; }
+.path { overflow-wrap: anywhere; }
+.actions { display: flex; flex-wrap: wrap; gap: .5rem; }
+.list { list-style: none; padding: 0; display: grid; gap: .35rem; }
+.list button { width: 100%; text-align: left; }
+.browser button:focus-visible { outline: 3px solid #3674d9; outline-offset: 2px; }
