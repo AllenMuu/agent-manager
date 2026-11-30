@@ -50,6 +50,7 @@ G/P = Global/Project；Web 的“缺”为特定 UI/API 闭环缺口，不代表
 - **C4** [`internal/skillsync`](../../internal/skillsync)：来源扫描、本地导入、版本归组、reference migration、上游更新与恢复。来源扫描包括中性 `.agents` 位置，不等于安装适配器能写这些路径。
 - **C5** [`internal/webui/server.go`](../../internal/webui/server.go)：`previewRequest` 只有 `skillIds`、`targets`、`replaceConflicts`；构造 `installation.Request` 时不传 Global/Versions。`replaceConflicts: true` 会显式设置 `ConflictReplace + Force`，确认计划后可替换未管理文件；现有 [`installation_api_test.go`](../../internal/webconsole/installation_api_test.go) 约 279–303 行验证该例外。默认拒绝与已存在的显式替换入口必须分开描述，不能把“默认不覆盖”写成全部入口都不覆盖。
 - **C6** [`web/src/App.tsx`](../../web/src/App.tsx)：`existingSkillIDs` 聚合来源后按 ID 禁用整行（约 188、1396、1411 行）；SkillsPage 无安装版本/作用域选择。项目 remove/Undo 已有确认流程，Global 来源视图不是 Global 管理闭环。
+- **C6 补充**：`groupWorkspaceSkillSources`（约 141–150 行）按 identifier/checksum 归组，`SkillSourceScope`（约 1331–1340 行）只要组内任一来源 `alreadyManaged` 就将整组标为 Managed。该组状态不代表其他目标也托管；IOG2-7 需逐目标展示归属/占用，不能用整组 Managed 禁用其他目标。适配路径本身不含 version（`adapter.go:176–185`），冲突应按规范化 `(targetPath, scope)` 判断，version 是该位置的绑定，不是另一个可共存占用键。
 - **C7** [`internal/webconsole/read_api.go`](../../internal/webconsole/read_api.go)：`toRecommendationsDTO` **已有 Score 与证据字段**；主界面走 `/api/v1/projects/<id>/recommendations`。旧 `/api/recommend` DTO 不带 Score，但不能据此声称实际 Web 推荐普遍缺评分。Workspace 已聚合排序，SkillsPage 按 scope 展示；是否统一展示需复用现有聚合，仅按确认缺陷处理。
 - **C8** [`internal/diagnostic/doctor.go`](../../internal/diagnostic/doctor.go)、[`internal/webconsole/diagnostic_repair.go`](../../internal/webconsole/diagnostic_repair.go)：项目 orphan/ambiguous/unmanaged、Git 提示、单 finding reconcile/gitignore 计划及拒绝陈旧状态。Doctor 约 56、67 行只枚举现存位置，非链接直接报 unmanaged；因此会漏掉已删除副本，也不能区分历史托管副本被修改与无可信记录的目录。[`RecordedMaterialization`](../../internal/operation/journal.go)（约 359 行）仅在当前对象匹配记录后态及目标指纹时返回归属，不能用其匹配失败替代历史诊断对照。历史证据可供只读诊断，不授予清理/Undo 权限；不能承诺已有完整 Global/copy 健康诊断。
 
@@ -93,7 +94,7 @@ G/P = Global/Project；Web 的“缺”为特定 UI/API 闭环缺口，不代表
 - **Windows 原生**：G 的 home 取 Windows 进程用户配置，P 是 Windows 规范路径；原生 Windows symlink privilege、ACL 和文件替换必须实测。代码有 `link_capability_windows.go` 与 Windows publication 实现，不能由“可交叉构建”宣称运行通过。
 - **跨端**：`C:\…` / `/mnt/c/…` / `\\wsl.localhost\<distro>\…` 只是命名空间入口。管理器目前无将两端身份、权限、所有权及 journal 原子性统一的实现；不自动转换、不承诺混用 journal。Linux 绝对软链接也不能据字符串映射推断被 Windows Agent 正确解析。[Microsoft 文件系统说明](https://learn.microsoft.com/en-us/windows/wsl/filesystems)
 
-`auto` 仅在链接创建被分类为 `ErrLinkUnavailable` 时回退复制；Unix/Windows 分类器包含链接创建阶段的权限/特权错误。它不代表绕过权限，也不能把任意父目录不可写、冲突、源变更错误吞成复制成功。改变分类规则需要独立行为决策与测试。
+`auto` 仅在**建链阶段**被分类为 `ErrLinkUnavailable` 时回退复制；[`link_capability_unix.go:13–15`](../../internal/adapter/link_capability_unix.go) 包含该阶段的 `os.ErrPermission`、`EPERM`、`EACCES`、`ENOSYS`、`ENOTSUP`/`EOPNOTSUPP`，[`link_capability_windows.go:13–15`](../../internal/adapter/link_capability_windows.go) 包含 `os.ErrPermission`、`ERROR_PRIVILEGE_NOT_HELD`、`ERROR_NOT_SUPPORTED`。它不代表绕过权限：目录创建/校验不可写、冲突、源变更、发布等其他阶段失败不静默回退。不能笼统写成“权限错误都回退”或“权限错误绝不回退”。IOG2-8 须分别验收建链能力错误与其他阶段失败；改变分类规则需要独立行为决策与测试。
 
 ## Web lifecycle and #76 acceptance mapping
 
@@ -112,7 +113,7 @@ G/P = Global/Project；Web 的“缺”为特定 UI/API 闭环缺口，不代表
 
 | 执行单 | 审核结论 / 可直接实施的边界 | 验收补充 |
 |---|---|---|
-| **IOG2-7 Web** | 复用 installation.Request 的 Global/Versions 和 scope journal；补 UI/API、目标元组 `(skill, version, agent, scope, project)` 冲突/已装判断。已有导入、source sync、Resync、migration/upstream Undo 不重做 | 为未装的第二目标仍可预览；准确历史版本路径；Global 普通移除/Undo；未知来源显示；先记录/处理 T7 现有失败。普通及强制请求均覆盖未管理文件、目录、坏链接：新入口未批准强制替换时拒绝并保留；既有获准显式替换路径验证精确预览、确认、备份/恢复及陈旧替换拒绝。完整扫描失败仍须禁用不安全写入 |
+| **IOG2-7 Web** | 复用 installation.Request 的 Global/Versions 和 scope journal；补 UI/API，按规范化 `(targetPath, scope)` 判断占用，version 作为位置绑定：同版本幂等，异版本走受保护切换预览；逐目标展示管理状态，不能以归组 Managed 代替各位置归属。已有导入、source sync、Resync、migration/upstream Undo 不重做 | 为未装的第二目标仍可预览；准确历史版本路径；Global 普通移除/Undo；未知来源显示；先记录/处理 T7 现有失败。普通及强制请求均覆盖未管理文件、目录、坏链接：新入口未批准强制替换时拒绝并保留；既有获准显式替换路径验证精确预览、确认、备份/恢复及陈旧替换拒绝。完整扫描失败仍须禁用不安全写入 |
 | **IOG2-8 Hermes/WSL** | 身份已明确，**不能一律把 Hermes Project 标 unsupported**。按固定版本能力/信任条件支持，未达版本或缺证据时报告 unsupported/unverified 原因。保留 Global 与 Project 能力分离、SubAgent unsupported | adapter/CLI/Web/sources 共用显式选定的 root/profile，预览→确认→Undo 绑定不漂移；覆盖两个项目目录的同名优先级及可信/未信任发现差异。普通与强制请求覆盖未管理文件、目录、坏链接；默认保留，未批准的强制入口拒绝，兼容例外按 AC4 验收。Codex 不自动迁移/双写；安装不自动信任项目 |
 | **IOG2-9 诊断** | 复用 Doctor 与 recovery；从各 scope 最新有效目标记录做只读对照，不只枚举现存路径或依赖 `RecordedMaterialization` 当前匹配；历史证据不等于当前可操作归属 | 覆盖健康、已删除、内容修改、对象被替换、缺可信基线副本；后续已正常移除/撤销/覆盖的旧记录不得误报缺失。无可信 baseline 仅报 unknown；清理/Undo 必须再次校验当前目标、scope、归属与可恢复性，拒绝未管理/歧义/陈旧目标；不能代替 #8 实测 |
 
@@ -124,7 +125,7 @@ G/P = Global/Project；Web 的“缺”为特定 UI/API 闭环缺口，不代表
 | 改回 symlink-only 或重做复制分发 | 可以另定更窄行为 | 破坏现有默认/Resync/复制归属；只适合另有明确产品决策与迁移回滚的任务，本单未授权 |
 | 等所有平台实测后才做文档 | 可一次收齐运行证据 | 无 WSL 会拖住独立 Web 缺口；不采用。文档现在交付，缺失实测明确保持 U |
 
-后续决策：支持哪些最小 Agent 版本；自定义 Global root/profile 是否进入首期；是否及如何改变 Codex 默认写入目录；是否承诺 `/mnt/c` 和任一跨端组合。默认不扩入 Global↔Project 原子移动、复杂发布者信任评级、AI 推荐、在线市场或新同步服务。
+后续决策：支持哪些最小 Agent 版本；自定义 Global root/profile 是否进入首期；是否及如何改变 Codex 默认写入目录；是否承诺 `/mnt/c` 和任一跨端组合。**待人类确认：手工创建但指向配置库内有效版本的绝对链接是否保留 Resync 资格。** 按现有 [ADR 0001](../adr/0001-project-state-is-derived-from-links.md) 和实现，这类链接可直接识别为 managed 并纳入 Resync，不以创建者或历史 journal 区分；本审计如实记录现状，不改变其资格。默认不扩入 Global↔Project 原子移动、复杂发布者信任评级、AI 推荐、在线市场或新同步服务。
 
 ```mermaid
 flowchart LR

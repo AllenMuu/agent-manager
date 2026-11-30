@@ -190,5 +190,15 @@ these five Markdown documents. It adds no new native Agent or WSL runtime claims
 
 The original Go/Web results above remain the original baseline run. This
 documentation-only follow-up does not rerun those suites or native probes.
-Follow-up checks passed: 60 local Markdown file targets, the five strict OpenSpec
+Follow-up checks passed: 63 local Markdown file targets, the five strict OpenSpec
 validations listed above, `openspec doctor`, and `git diff --check`.
+
+Additional review precision: the current ADR and implementation also admit
+manually created valid absolute library links to Resync; retaining that eligibility
+is a human decision, not a behavior change in this audit. IOG2-7 occupancy must use
+normalized `(targetPath, scope)`, with version as the binding (same-version
+idempotency and guarded different-version switch), and show management state per
+target rather than inferring it from a source group's Managed label. IOG2-8 must
+distinguish classified link-creation permission/privilege errors from failures at
+other stages; only the former link-unavailable classification permits auto's copy
+fallback. The matrix links the Unix and Windows classifiers as implementation evidence.

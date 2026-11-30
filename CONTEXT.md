@@ -60,6 +60,7 @@ _Avoid_: any copy, ownership by checksum alone
 
 **Resync**:
 An explicitly previewed and confirmed conversion of verified managed activations within one Global or Project scope to the saved sync mode, recorded in that scope's journal. Eligible activations include absolute links to valid versions in the configured library even without a prior journal entry; copies require matching journal ownership and fingerprints. It preserves selected version bindings and excludes unmanaged, changed, and orphaned destinations. Web Resync Undo requires the latest operation in that scope still to be that Skill Resync and its recorded after-state to match. It does not import source changes or move Skills between scopes.
+Current behavior also admits manually created absolute links to valid library versions. Whether to retain that eligibility is pending human confirmation; this audit does not change the behavior.
 _Avoid_: background sync, upstream update, reconciliation
 
 **Project skill**:
