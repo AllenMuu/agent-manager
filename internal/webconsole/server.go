@@ -62,6 +62,7 @@ type Server struct {
 	configPath                 string
 	syncMode                   string
 	homeDir                    string
+	homeRoot                   *os.Root
 	dataRoot                   string
 	project                    *registeredProject
 	plans                      map[string]*storedPlan
@@ -69,6 +70,9 @@ type Server struct {
 	now                        func() time.Time
 	listen                     func(string, string) (net.Listener, error)
 	beforeJournalDirectorySync func() error
+	beforeDirectoryOpen        func()
+	beforeDirectoryReadlink    func()
+	afterDirectoryReadlink     func()
 }
 
 // New creates an authenticated local console session. A supplied Origin is a
@@ -95,6 +99,23 @@ func New(options Options) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Pin the canonical Home once at initialization; inability to do so only
+	// disables browsing, not the rest of the console.
+	identity, identityErr := os.Lstat(homeDir)
+	homeRoot, rootErr := os.OpenRoot(homeDir)
+	if rootErr == nil {
+		opened, err := homeRoot.Stat(".")
+		if identityErr != nil || err != nil || !os.SameFile(identity, opened) {
+			homeRoot.Close()
+			homeRoot = nil
+		}
+	}
+	keepRoot := false
+	defer func() {
+		if !keepRoot && homeRoot != nil {
+			_ = homeRoot.Close()
+		}
+	}()
 	assets := options.Assets
 	if assets == nil {
 		var err error
@@ -138,6 +159,8 @@ func New(options Options) (*Server, error) {
 		}
 		server.installation = module
 	}
+	server.homeRoot = homeRoot
+	keepRoot = true
 	return server, nil
 }
 
@@ -313,4 +336,12 @@ func writeAPIError(w http.ResponseWriter, status int, code, message string) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(apiError{Error: errorBody{Code: code, Message: message}})
+}
+
+// Close releases the fixed Home handle after the console stops serving.
+func (s *Server) Close() error {
+	if s.homeRoot != nil {
+		return s.homeRoot.Close()
+	}
+	return nil
 }

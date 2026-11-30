@@ -17,6 +17,15 @@ const preferenceKey = 'agent-manager.console-language'
 const previousInstallPreferenceKey = 'agent-manager.webui.language'
 
 const zh: Record<string, string> = {
+  'Directory browser': '目录浏览器',
+  'Browse directories': '浏览目录',
+  'Close directory browser': '关闭目录浏览器',
+  'Session candidate: {path}': '本次会话候选：{path}',
+  'Loading directories…': '正在加载目录…',
+  'Parent directory': '上级目录',
+  'Select this directory': '选择此目录',
+  'Some directories or links could not be shown.': '部分目录或链接无法显示。',
+
   'Agent Manager': 'Agent Manager',
   'LOCAL CONSOLE': '本地控制台',
   'LOCAL SESSION': '本地会话',

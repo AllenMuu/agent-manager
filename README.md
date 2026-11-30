@@ -343,6 +343,17 @@ support English and Simplified Chinese; Skill identifiers, paths, content, and
 unknown service messages retain their original text. The compatibility path
 `/install/` opens this same Skills workspace.
 
+The **Browse directories** control lists directories under the canonical user
+Home and keeps the selected candidate only in the current browser session. It
+does not register or switch the active project. On macOS and Linux, relative
+and absolute links to directories inside Home can be followed; invalid,
+inaccessible, and outside links are skipped or rejected. WSL uses the Linux
+implementation; Windows/WSL interoperability and special filesystems have not
+been verified. Native Windows supports ordinary directories and rejects links
+that require custom resolution. Other platforms disable directory browsing while
+leaving the rest of the console available. No platform falls back to unrestricted
+file reads for browsing.
+
 The console registers one canonical project per process and exposes only the
 supported inventory, catalog, diagnostic, and operation APIs; it has no
 caller-selected file-read endpoint. Activation, removal, and available Undo

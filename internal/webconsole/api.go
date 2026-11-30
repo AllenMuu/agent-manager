@@ -11,6 +11,10 @@ import (
 const maxJSONBodyBytes = 64 << 10
 
 func (s *Server) handleAPI(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path == "/api/v1/directories" {
+		s.browseDirectories(w, r)
+		return
+	}
 	if r.URL.Path == "/api/v1/projects/inspect" {
 		if r.Method != http.MethodPost {
 			writeAPIError(w, http.StatusMethodNotAllowed, "method_not_allowed", "Register a project with POST.")

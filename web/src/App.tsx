@@ -1,3 +1,4 @@
+import { DirectoryBrowser } from './DirectoryBrowser'
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { APIError, get, post } from './api'
 import { getSkillSelectionAction, toggleSkillSelection, type SkillSelectionAction } from './skillSelection'
@@ -546,6 +547,8 @@ export function App() {
         {toast.kind === 'error' ? formatError(toast.error) : t(toast.text, toast.values)}
         <button type="button" aria-label={t('Dismiss message')} onClick={() => setToast(null)}>×</button>
       </div>}
+
+      <DirectoryBrowser token={token} />
 
       {!project ? (view === 'sync'
         ? <StorageSyncPage token={token} hasProject={false} />

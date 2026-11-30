@@ -49,6 +49,7 @@ func newWebCommand(options *rootOptions) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			defer console.Close()
 			listener, err := console.Listen(port)
 			if err != nil {
 				return err
