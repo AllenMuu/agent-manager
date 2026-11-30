@@ -37,6 +37,20 @@ type anchoredPublicationStage interface {
 	Path() string
 }
 
+// linkCreationFailure marks failures originating at the link creation step.
+// Other phases may return the same sentinel but must never trigger copy fallback.
+type linkCreationFailure struct{ err error }
+
+func (e *linkCreationFailure) Error() string { return e.err.Error() }
+func (e *linkCreationFailure) Unwrap() error { return e.err }
+
+func markLinkCreationFailure(err error) error {
+	if errors.Is(err, ErrLinkUnavailable) {
+		return &linkCreationFailure{err: err}
+	}
+	return err
+}
+
 func publishLink(project, destination, source string, replace bool, snapshot operation.Snapshot, beforeStageMove func(string) error, beforeRemove, beforeFinalPublish, beforeDiscard func() error) error {
 	parent, err := openAnchoredPublicationDirectory(project, filepath.Dir(destination))
 	if err != nil {
@@ -61,7 +75,7 @@ func publishLink(project, destination, source string, replace bool, snapshot ope
 			if errors.Is(err, os.ErrExist) {
 				return errors.Join(ErrUnsafePath, errLateConflict)
 			}
-			return classifySymlinkError(err)
+			return markLinkCreationFailure(classifySymlinkError(err))
 		}
 		if !parent.Current() {
 			removeErr := parent.Remove(name)
@@ -166,7 +180,7 @@ func publishLink(project, destination, source string, replace bool, snapshot ope
 		if errors.Is(err, os.ErrExist) {
 			return preserve(errors.Join(ErrUnsafePath, errLateConflict))
 		}
-		return preserve(classifySymlinkError(err))
+		return preserve(markLinkCreationFailure(classifySymlinkError(err)))
 	}
 	if !parent.Current() {
 		removeErr := parent.Remove(name)
