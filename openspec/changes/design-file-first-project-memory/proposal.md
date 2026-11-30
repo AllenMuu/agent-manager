@@ -8,8 +8,9 @@ IOG2-10 / #75 先交付可审查设计，避免重复身份注册、双权威或
 ## What Changes
 
 - 增加 #69 V1 代码/规范/离线测试/历史真实运行证据矩阵。
-- 提议统一 capture/recall 的稳定项目解析及 exact authorization 边界。
-- 提议 Markdown 权威 + 现有 Gateway 的逐项目迁移、单写入者、备份回滚和重建约束。
+- 提议统一 capture/recall 的稳定项目解析：完整注册边界先归属后授权，无权/失效子项目不得回退；既有 pipeline/roles 共用固定数据根，alias 不另建库。
+- 提议 Markdown 权威 + Gateway 的逐项目迁移，验证 CLI/MCP/Mem0 旧 writer 隔离、按 owner 回滚及旧提案原代次对账。
+- 将 Manager 权限模式审定、全部写入口门禁及 Git 仅长期 Markdown 审查放到 C，D 要求三端分别提交候选与真实召回证据。
 - 定义 A Resolver → B 手动候选 → C file-first 迁移/检索 → D 原生验收的纵向切片，V2/V3 暂缓。
 
 这是设计提案；不在本次实现任何 capability，不改变现行主规范或运行时行为。

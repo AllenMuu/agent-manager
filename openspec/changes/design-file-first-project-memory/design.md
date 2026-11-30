@@ -5,11 +5,13 @@
 
 ## Decisions proposed for review
 
-1. 先扩展现有 ProjectRegistry 为明确版本的多 root/namespace 映射，保留旧稳定 ID；capture/recall 共用目标路径解析。
-2. Markdown 经明确迁移后作为该项目唯一 canonical backend，现有 Gateway 保留 exact owner 和确认边界。
-3. 现有 SQLite 数据库包含独立业务状态，不能视为可丢弃 FTS 索引；现有 JSON/Mem0 不自动删除或双写。
+1. 扩展现有 ProjectRegistry 为多 root/namespace 映射，保留旧 ID。可信 Resolver 先按完整边界判归属再授权；无权/失效子 root 不回退父项目，拒绝结果不暴露子项目元数据。
+2. A 接入既有 canonical、pipeline、roles 与原生证据入口；区分匹配 root、固定 pipelineRoot 和原会话 CWD，alias 不另建工作流库，普通读不初始化。
+3. Markdown 经明确迁移后作为该项目唯一 canonical backend。C 必须证明 CLI/MCP 旧句柄、旧配置及 Mem0 旧凭据停写，不能仅依赖 registry revision/新文件锁；回滚按 owner 校验恢复，保留其他 owner 的新数据和绑定。
 4. 未验证来源、普通发布确认和显式事实验证分开。声明和 Agent 内容不能授予权限。
 5. 先 A/B/C/D 纵向交付并真实验收，再评估 V2 Hook 和 V3 索引；非确定性提取必须先定义可重复 eval。
+6. 现有 SQLite 包含独立业务状态，不能视为可丢弃索引；旧 publishing/reconcile_required 按原发布代次/receipt 对账，缺证据则人工处理，不能只查新 current 或自动重放。
+7. C 启用前审定 Manager 强制权限或明确接受 cooperative-only 与 #69 的验收差异，覆盖全部 mutation 和 legacy accept 入口，并验证 Git 仅跟踪人工选择的长期 Markdown。D 固定版本证明 Codex/Claude/Hermes 各自候选提交及新 Claude 复述/出处、Hermes 同记录召回。
 
 ## Implementation status
 
