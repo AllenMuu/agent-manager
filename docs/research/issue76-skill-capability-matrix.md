@@ -35,21 +35,23 @@ Hermes 身份已确定为 **NousResearch/hermes-agent**，不是任意同名工�
 | Codex | P `<project>/.codex/skills/<id>` | C/C/C/C/C/C | C/C/C/C/C/C | 同上 | R：0.172.0 copy/link 发现，非完整安装闭环 |
 | Pi | G `~/.pi/agent/skills/<id>` | C/C/C/C/C/C | C/缺/缺/缺/C/C* | 同上；自定义配置根未映射 | R：指定 agentDir 的低层 loader，非 CLI/session |
 | Pi | P `<project>/.pi/skills/<id>` | C/C/C/C/C/C | C/C/C/C/C/C | 同上；信任状态另验 | R：低层 loader copy/link，非完整 trust/session |
-| Hermes | G 原生默认 `~/.hermes/skills` | N/N/N/N/N/N | N/N/N/N/N/N | 无注册 adapter/目标选项；无 Hermes 安装 T | U（CLI list 超时） |
-| Hermes | P 原生仓库入口见上表 | N/N/N/N/N/N | N/N/N/N/N/N | 当前管理器不支持，不代表原生不支持 | U |
+| Hermes | G 原生默认 `~/.hermes/skills` | 只读识别†/N/N/N/N/N | 只读识别†/N/N/N/N/N | 无注册 adapter/目标选项；无 Hermes 安装 T | U（CLI list 超时） |
+| Hermes | P 原生仓库入口见上表 | 只读识别†/N/N/N/N/N | 只读识别†/N/N/N/N/N | 仅通用目录识别，托管生命周期仍 N；不代表原生不支持 | U |
 
-G/P = Global/Project；Web 的“缺”为特定 UI/API 闭环缺口，不代表领域核心不支持。`C/C*` 的 Global Undo 已有 **Resync、reference migration、upstream update 等各自入口**；不能概括为所有 Global 普通安装/移除都有通用 Web Undo。所有 Undo 均依赖对应 journal、精确作用域及目标后态未变化；失败时不能覆盖新所有者。
+G/P = Global/Project；Web 的“缺”为特定 UI/API 闭环缺口，不代表领域核心不支持。† Hermes 的 V 仅为通用只读目录识别：真实的 `.hermes/skills` 可进入 [`unsupportedInventory`](../../internal/adapter/inventory.go)；项目 CLI 的 [`unsupportedProjectSkills`](../../internal/lifecycle/service.go) 还可枚举条目。它不是 Hermes 专用 Global 浏览、托管生命周期或原生发现证据；其余五项仍为 N。
+
+`C/C*` 的 Global Undo 已有 **Resync、reference migration 的各自 scope 入口**，不能概括为普通 Global 安装/移除均有通用 Web Undo。Web Resync Undo 要求该 scope 最新操作仍为该次 Skill Resync，并验证后态；引用迁移也使用相应 scope journal 和自己的 Undo 校验。**upstream update/Undo 另用专用 `~/.agent-manager/journal/upstream-skills.json`**（[`newUpstreamJournal`](../../internal/webconsole/upstream_journal.go)），不属于 Resync/引用迁移的 scope Undo。各入口均须验证自己的 journal、路径边界及当前状态，不能覆盖新所有者。
 
 **实现索引（固定于 baseline）：**
 
 - **C1** [`internal/adapter/adapter.go`](../../internal/adapter/adapter.go)：`supported` 仅 Claude Code/Codex/Pi；`ProjectSkillPath`、`GlobalSkillPath` 硬编码目录；未消费 Agent 自定义 root/profile/settings。`Detect` 只证明目录存在，不证明二进制、版本或原生加载。
 - **C2** [`internal/installation/service.go`](../../internal/installation/service.go)：`Request.Global`、`Versions`、preview ID/会话/到期、状态指纹与 apply；[`internal/cli/install.go`](../../internal/cli/install.go) / [`internal/lifecycle/service.go`](../../internal/lifecycle/service.go)：Global/Project 安装、精确版本、list/remove/Undo。
-- **C3** [`internal/config/config.go`](../../internal/config/config.go)、[`internal/adapter/materialization.go`](../../internal/adapter/materialization.go)、[`internal/lifecycle/resync.go`](../../internal/lifecycle/resync.go)：现有三模式、受保护复制、作用域 Resync、版本绑定及日志。
+- **C3** [`internal/config/config.go`](../../internal/config/config.go)、[`internal/adapter/materialization.go`](../../internal/adapter/materialization.go)、[`internal/lifecycle/resync.go`](../../internal/lifecycle/resync.go)：现有三模式、受保护复制、作用域 Resync、版本绑定及日志。Resync 纳入经验证的托管激活，包括无历史 journal 但指向当前库有效版本的绝对链接；副本依赖匹配的 journal 归属和指纹。确认转换后写 scope journal；Web Undo 另要求该 scope 最新操作仍为该次 Resync（[`handleResyncUndoPreview`](../../internal/webconsole/sync_api.go)）。
 - **C4** [`internal/skillsync`](../../internal/skillsync)：来源扫描、本地导入、版本归组、reference migration、上游更新与恢复。来源扫描包括中性 `.agents` 位置，不等于安装适配器能写这些路径。
-- **C5** [`internal/webui/server.go`](../../internal/webui/server.go)：`previewRequest` 只有 `skillIds`、`targets`、`replaceConflicts`；构造 `installation.Request` 时不传 Global/Versions。Web 不能通过前端虚构参数获得现有领域能力。
+- **C5** [`internal/webui/server.go`](../../internal/webui/server.go)：`previewRequest` 只有 `skillIds`、`targets`、`replaceConflicts`；构造 `installation.Request` 时不传 Global/Versions。`replaceConflicts: true` 会显式设置 `ConflictReplace + Force`，确认计划后可替换未管理文件；现有 [`installation_api_test.go`](../../internal/webconsole/installation_api_test.go) 约 279–303 行验证该例外。默认拒绝与已存在的显式替换入口必须分开描述，不能把“默认不覆盖”写成全部入口都不覆盖。
 - **C6** [`web/src/App.tsx`](../../web/src/App.tsx)：`existingSkillIDs` 聚合来源后按 ID 禁用整行（约 188、1396、1411 行）；SkillsPage 无安装版本/作用域选择。项目 remove/Undo 已有确认流程，Global 来源视图不是 Global 管理闭环。
 - **C7** [`internal/webconsole/read_api.go`](../../internal/webconsole/read_api.go)：`toRecommendationsDTO` **已有 Score 与证据字段**；主界面走 `/api/v1/projects/<id>/recommendations`。旧 `/api/recommend` DTO 不带 Score，但不能据此声称实际 Web 推荐普遍缺评分。Workspace 已聚合排序，SkillsPage 按 scope 展示；是否统一展示需复用现有聚合，仅按确认缺陷处理。
-- **C8** [`internal/diagnostic/doctor.go`](../../internal/diagnostic/doctor.go)、[`internal/webconsole/diagnostic_repair.go`](../../internal/webconsole/diagnostic_repair.go)：项目 orphan/ambiguous/unmanaged、Git 提示、单 finding reconcile/gitignore 计划及拒绝陈旧状态。copy 的归属/内容变化已有 lifecycle journal 验证，但 Doctor 的现有扫描主要针对链接；不能承诺完整 Global/copy 健康诊断。
+- **C8** [`internal/diagnostic/doctor.go`](../../internal/diagnostic/doctor.go)、[`internal/webconsole/diagnostic_repair.go`](../../internal/webconsole/diagnostic_repair.go)：项目 orphan/ambiguous/unmanaged、Git 提示、单 finding reconcile/gitignore 计划及拒绝陈旧状态。Doctor 约 56、67 行只枚举现存位置，非链接直接报 unmanaged；因此会漏掉已删除副本，也不能区分历史托管副本被修改与无可信记录的目录。[`RecordedMaterialization`](../../internal/operation/journal.go)（约 359 行）仅在当前对象匹配记录后态及目标指纹时返回归属，不能用其匹配失败替代历史诊断对照。历史证据可供只读诊断，不授予清理/Undo 权限；不能承诺已有完整 Global/copy 健康诊断。
 
 **规范索引：**
 
@@ -100,7 +102,7 @@ G/P = Global/Project；Web 的“缺”为特定 UI/API 闭环缺口，不代表
 | AC1 现状、规范、独立交付 | 本审计 C/S/T/R 分层；现有 copy/Resync 保留 | 审查并合入本 PR；不表示其余 AC 满足 | IOG2-6 |
 | AC2 WSL 四 Agent G/P 查看→预览→激活 | 三 adapter 的领域核心；官方原生入口已核查 | Hermes adapter N；四 Agent 实机 WSL 全部 U；自定义根映射及跨端支持另定 | IOG2-8；父单提供机器 |
 | AC3 本地导入→版本/目标/scope→受保护激活→Web/文件一致 | source inventory、导入/归组/保留源、版本库、CLI G/P+version、Web Project 安装 | Web 普通安装缺 G/P 与版本参数/控件，目标相关禁用逻辑不完整，Global 移除及对应 Undo 入口缺；版本/来源/管理态展示应补齐而非重建库 | IOG2-7 |
-| AC4 未管理/同名/坏链接/权限提示，撤销或说明 | guarded preview、journal、default conflict refusal、指纹、回滚、scope Undo、歧义链接保留 | 这些必须延续至新增 G/P/Hermes；Doctor 对 Global/copy 健康状态未完整覆盖；真实权限/跨端 U | IOG2-7/8/9 |
+| AC4 未管理/同名/坏链接/权限提示，撤销或说明 | guarded preview、journal、默认拒绝冲突、指纹、回滚、scope Undo、歧义链接保留；但旧 Web Project 安装的 `replaceConflicts` → `ConflictReplace + Force` 在确认后允许显式替换未管理文件（C5） | IOG2-7/8 新默认路径不得自动继承强制覆盖；新 Global/Hermes 入口是否开放既有替换语义，须维护者明确兼容边界并更新规范，未批准前拒绝且保留目标。既有显式入口也不得被此文档静默移除或扩大。Doctor 对 Global/copy 健康状态未完整覆盖；真实权限/跨端 U | IOG2-7/8/9 |
 | AC5 推荐有依据且绑定项目 | `recommend`、versioned API Score/MatchingEvidence、Workspace 聚合排序、SkillsPage 按 scope 显示 | **没有证据要求新评分系统**；旧 API 与版本化 API 需区分；若统一 SkillsPage 展示，先复用聚合并定义具体排序缺陷测试。项目切换失效另由 #74 处理 | IOG2-7（仅确认缺口）；IOG2-5 |
 | AC6 领域/适配器/失败/Web 测试与真实结果 | Go 全量通过；Web 构建通过；既有失败测试已记录 | 3 项 Web baseline failure；四 Agent 的 WSL/原生完整生命周期 U；夹具不能替代实机 | IOG2-7/8/9 |
 | 来源与管理状态 | versioned repo metadata、catalog source、upstream/source 页面显示 Unknown source、reference migration/recovery | SkillsPage 仍把无 source 显示为 `Local library`；不能以此推断具体来源或可信。管理状态需区分 journal-owned、unmanaged、unknown、modified | IOG2-7/9 |
@@ -110,9 +112,9 @@ G/P = Global/Project；Web 的“缺”为特定 UI/API 闭环缺口，不代表
 
 | 执行单 | 审核结论 / 可直接实施的边界 | 验收补充 |
 |---|---|---|
-| **IOG2-7 Web** | 复用 installation.Request 的 Global/Versions 和 scope journal；补 UI/API、目标元组 `(skill, version, agent, scope, project)` 冲突/已装判断。已有导入、source sync、Resync、migration/upstream Undo 不重做 | 为未装的第二目标仍可预览；准确历史版本路径；Global 普通移除/Undo；未知来源显示；先记录/处理 T7 现有失败。完整扫描失败仍须禁用不安全写入，不能为解禁目标而删除扫描门禁 |
-| **IOG2-8 Hermes/WSL** | 身份已明确，**不能一律把 Hermes Project 标 unsupported**。按固定版本能力/信任条件支持，未达版本或缺证据时报告 unsupported/unverified 原因。保留 Global 与 Project 能力分离、SubAgent unsupported | adapter/CLI/Web/sources 全链路；目录/profile/config 覆盖必须明确支持或明确拒绝，不能悄悄写错目录。Codex 当前路径有兼容证据，不自动迁移至 `.agents` 或双写。Agent 原生 trust 不能由安装动作自动打开 |
-| **IOG2-9 诊断** | 复用 Doctor 与 recovery；优先补 Global/copy ownership/fingerprint/缺失目标状态，再提供只针对已证明 managed 状态的清理 | 无可信 baseline 仅报 unknown；未管理/歧义/陈旧目标拒绝；预览精确路径，确认、失败保留、准确 Undo 或明确不支持；不能把 #8 的实测缺口“诊断通过”掉 |
+| **IOG2-7 Web** | 复用 installation.Request 的 Global/Versions 和 scope journal；补 UI/API、目标元组 `(skill, version, agent, scope, project)` 冲突/已装判断。已有导入、source sync、Resync、migration/upstream Undo 不重做 | 为未装的第二目标仍可预览；准确历史版本路径；Global 普通移除/Undo；未知来源显示；先记录/处理 T7 现有失败。普通及强制请求均覆盖未管理文件、目录、坏链接：新入口未批准强制替换时拒绝并保留；既有获准显式替换路径验证精确预览、确认、备份/恢复及陈旧替换拒绝。完整扫描失败仍须禁用不安全写入 |
+| **IOG2-8 Hermes/WSL** | 身份已明确，**不能一律把 Hermes Project 标 unsupported**。按固定版本能力/信任条件支持，未达版本或缺证据时报告 unsupported/unverified 原因。保留 Global 与 Project 能力分离、SubAgent unsupported | adapter/CLI/Web/sources 共用显式选定的 root/profile，预览→确认→Undo 绑定不漂移；覆盖两个项目目录的同名优先级及可信/未信任发现差异。普通与强制请求覆盖未管理文件、目录、坏链接；默认保留，未批准的强制入口拒绝，兼容例外按 AC4 验收。Codex 不自动迁移/双写；安装不自动信任项目 |
+| **IOG2-9 诊断** | 复用 Doctor 与 recovery；从各 scope 最新有效目标记录做只读对照，不只枚举现存路径或依赖 `RecordedMaterialization` 当前匹配；历史证据不等于当前可操作归属 | 覆盖健康、已删除、内容修改、对象被替换、缺可信基线副本；后续已正常移除/撤销/覆盖的旧记录不得误报缺失。无可信 baseline 仅报 unknown；清理/Undo 必须再次校验当前目标、scope、归属与可恢复性，拒绝未管理/歧义/陈旧目标；不能代替 #8 实测 |
 
 选择比较：
 
@@ -134,7 +136,7 @@ flowchart LR
   Platform --> Evidence[逐 Agent 逐作用域运行记录]
 ```
 
-该图表示技术前置，不替代父单的排期批准；本审计不启动兄弟任务。CRITICAL 安全验收门禁仍为：拒绝未授权路径/链接逃逸、未管理内容覆盖与陈旧计划；新增诊断/适配不得削弱原有受保护操作。本次未据缺失实测断言已发现此类漏洞。
+该图表示技术前置，不替代父单的排期批准；本审计不启动兄弟任务。CRITICAL 安全验收门禁仍为：拒绝未授权路径/链接逃逸、未经明确授权的未管理内容覆盖与陈旧计划；既有显式替换例外及新入口的兼容决策按 AC4 单独验收，新增诊断/适配不得削弱原有受保护操作。本次未据缺失实测断言已发现此类漏洞。
 
 ## Required real-environment record
 

@@ -172,7 +172,7 @@ sync_mode: auto # auto | symlink-only | copy-only
 
 显式配置的路径会完全替代默认路径，不会与其他 Skill 目录合并。需要迁移旧库时，使用 `agent-manager skill import`；它不会自动搜索、删除旧文件或改写已有项目链接。
 
-默认配置文件为 `~/.agent-manager/config.yaml`。Web“存储与同步”保存同一组模式，供后续 Global/Project 激活使用；保存设置不改变已有激活。要转换已有托管项，需针对一个作用域预览并确认 **Resync**；未管理项和孤立项不会被自动接管。作用域 Undo 在目标仍符合日志后态时恢复准确前态。副本不会自动跟随库内容变化，更新需显式操作。详见[现行同步规范](openspec/specs/project-skill-installation/spec.md)。
+默认配置文件为 `~/.agent-manager/config.yaml`。Web“存储与同步”保存同一组模式，供后续 Global/Project 激活使用；保存设置不改变已有激活。**Resync** 针对一个作用域预览并确认转换经验证的托管激活，并写入该作用域日志：包括无历史 journal 但指向当前配置库有效版本的绝对链接；副本则必须有匹配的 journal 归属和指纹证据。未管理、已变化和孤立目标不纳入转换。Web Resync Undo 要求该 scope 最新操作仍为该次 Skill Resync，且目标仍符合日志后态，才恢复准确前态。副本不会自动跟随库内容变化，更新需显式操作。详见[现行同步规范](openspec/specs/project-skill-installation/spec.md)。
 
 ### 共享 Memory 提供器
 

@@ -157,3 +157,38 @@ add Hermes, add custom-root mapping, or claim #76's WSL acceptance.
 The [matrix's real-environment record](issue76-skill-capability-matrix.md#required-real-environment-record)
 defines the evidence needed before IOG2-8 / #76 can claim real WSL completion.
 IOG2-6 can be reviewed independently while those platform records remain missing.
+
+## Review precision corrections (2026-11-30)
+
+The follow-up to `c42a431` rechecked the same product baseline and changed only
+these five Markdown documents. It adds no new native Agent or WSL runtime claims:
+
+- [`webui/server.go`](../../internal/webui/server.go) maps explicit
+  `replaceConflicts` to `ConflictReplace + Force`; the existing Project API test
+  confirms replacement of an unmanaged file after review and confirmation.
+  Default refusal and that existing override are separate compatibility cases.
+  New Global/Hermes paths must not silently inherit the override. IOG2-7/8 must
+  test unmanaged files, directories and broken links in ordinary and forced
+  requests, preserving targets where replacement has not been approved.
+- [`doctor.go`](../../internal/diagnostic/doctor.go) enumerates existing paths
+  and labels non-links unmanaged. [`RecordedMaterialization`](../../internal/operation/journal.go)
+  returns ownership only for matching current after-state and fingerprints.
+  IOG2-9 therefore needs read-only comparison against each scope's latest
+  effective target records to distinguish missing, modified, replaced and
+  unknown-baseline copies, while suppressing old records superseded by later
+  removals/Undo. Historical evidence alone must not authorize cleanup or Undo.
+- [`PreviewResync`](../../internal/lifecycle/resync.go) includes verified
+  managed activations, including valid absolute library-version links without
+  prior journal entries; copies need matching journal ownership and fingerprints.
+  The confirmed conversion writes a scope journal. Web Resync Undo additionally
+  requires that scope's latest operation still to be that Skill Resync and its
+  recorded after-state still to match.
+- Hermes has generic read-only unsupported-directory identification, with project
+  CLI entry enumeration, despite lacking a managed lifecycle adapter. Resync and
+  reference-migration Undo use scope journals; upstream Undo uses the separate
+  [`upstream-skills.json` journal](../../internal/webconsole/upstream_journal.go).
+
+The original Go/Web results above remain the original baseline run. This
+documentation-only follow-up does not rerun those suites or native probes.
+Follow-up checks passed: 60 local Markdown file targets, the five strict OpenSpec
+validations listed above, `openspec doctor`, and `git diff --check`.

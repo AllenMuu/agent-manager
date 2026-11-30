@@ -39,7 +39,7 @@ The minimal Operator Skill installed by `init` for safe Agent Manager use. Other
 _Avoid_: global library, auto-loaded library
 
 **Global activation**:
-The current user's selected managed Skill version materialized in one target agent's global Skill directory according to the configured sync mode. The scoped journal records ownership of both links and managed copies.
+The current user's selected managed Skill version materialized in one target agent's global Skill directory according to the configured sync mode. A valid absolute link into the configured library can be recognized without a prior journal entry; a managed copy requires matching journal ownership and fingerprint evidence. Confirmed operations are written to the scoped journal.
 _Avoid_: global baseline, global sync
 
 **Project activation**:
@@ -59,7 +59,7 @@ An absolute soft link to a selected library version, or a validated copy recorde
 _Avoid_: any copy, ownership by checksum alone
 
 **Resync**:
-An explicitly previewed and confirmed conversion of journal-managed activations within one Global or Project scope to the saved sync mode. It preserves selected version bindings, refuses unmanaged conflicts and orphaned resources, and supports scoped Undo when recorded after-state still matches. It does not import source changes or move Skills between scopes.
+An explicitly previewed and confirmed conversion of verified managed activations within one Global or Project scope to the saved sync mode, recorded in that scope's journal. Eligible activations include absolute links to valid versions in the configured library even without a prior journal entry; copies require matching journal ownership and fingerprints. It preserves selected version bindings and excludes unmanaged, changed, and orphaned destinations. Web Resync Undo requires the latest operation in that scope still to be that Skill Resync and its recorded after-state to match. It does not import source changes or move Skills between scopes.
 _Avoid_: background sync, upstream update, reconciliation
 
 **Project skill**:
