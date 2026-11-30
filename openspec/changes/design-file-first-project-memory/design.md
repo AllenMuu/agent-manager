@@ -12,6 +12,8 @@
 5. 先 A/B/C/D 纵向交付并真实验收，再评估 V2 Hook 和 V3 索引；非确定性提取必须先定义可重复 eval。
 6. 现有 SQLite 包含独立业务状态，不能视为可丢弃索引；旧 publishing/reconcile_required 按原发布代次/receipt 对账，缺证据则人工处理，不能只查新 current 或自动重放。
 7. C 启用前审定 Manager 强制权限或明确接受 cooperative-only 与 #69 的验收差异，覆盖全部 mutation 和 legacy accept 入口，并验证 Git 仅跟踪人工选择的长期 Markdown。D 固定版本证明 Codex/Claude/Hermes 各自候选提交及新 Claude 复述/出处、Hermes 同记录召回。
+8. B 自行提供操作员 preview/confirm 的 inbox-only 初始化：A 的 memoryRoot 可缺省，B 确认唯一根并只创建候选/私有状态，不启用 Markdown 或切换 provider；主根与 alias 共 inbox，重复 init 返回原 receipt，异根竞争/失效/中断 fail closed。C 冻结 capture 后原位接手，保留所有候选、intent、receipt 与审核状态；接手 AC 在 C 执行，不反向阻塞 B 或 A。
+9. B 的稳定候选主键为 (projectID, runtime, nativeRunID, candidateID)，sourceHash/extractorVersion 只参与涵盖完整内容与来源的版本化 intentHash。授权重试同 K 同 intent 返回原提交 receipt，同 K 异 intent conflict；显式重提取分配新 candidateID/revises。提交 envelope/receipt 原子发布、丢响应/崩溃按原 K 对账，候选提交与 C 的 canonical 发布 receipt 分开。
 
 ## Implementation status
 

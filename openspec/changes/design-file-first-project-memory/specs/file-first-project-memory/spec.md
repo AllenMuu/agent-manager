@@ -99,12 +99,51 @@ Candidates and canonical Markdown SHALL preserve stable project ownership, sourc
 - **WHEN** a legacy record has source and version metadata but no fact-verification evidence
 - **THEN** migration preserves its available lineage without fabricating verification, trust, reviewer or historical timestamps
 
+### Requirement: Independently initialized candidate storage
+Slice B SHALL work after slice A with an absent memoryRoot and without slice C or a pipeline database. A trusted operator with exact project write and registry-binding management authority SHALL preview and explicitly confirm inbox-only initialization of one memoryRoot per Project ID. The preview SHALL bind the project, registry revision, namespace, selected absolute root, parent directory identity and intended candidate-only effects. Confirmation SHALL revalidate authority, boundaries, paths and revision, serialize initialization through a stable registry-side per-project lock and CAS, and persist a root-identity-bound descriptor and initialization receipt before permitting capture. Binding memoryRoot SHALL NOT enable Markdown authority or change the active canonical provider. Aliases SHALL share this binding and inbox. Capture SHALL validate the current binding and directory identity; operations taking both locks SHALL acquire the registry-side project lock before the root lock. Incomplete initialization SHALL NOT admit candidates.
+
+#### Scenario: Slice A completes without a memory root
+- **WHEN** a project has a v2 registry but no memoryRoot or pipeline database and slice C is unavailable
+- **THEN** capture and inbox inspection report not initialized without creating files, ordinary resolution and status remain read-only, and an authorized preview/confirmation initializes only inbox and private coordination, descriptor and receipt state; no memory directory, CURRENT, canonical generation, pipeline database or backend switch occurs
+
+#### Scenario: Worktrees share initialization and capture
+- **WHEN** registered worktrees initialize or capture concurrently for the same Project ID
+- **THEN** they use one approved inbox, repeated initialization of the same valid root returns the original initialization receipt without modifying candidates, receipts or registry revision, and competing different roots cannot both become active; a different bound root or another owner's occupied or overlapping storage conflicts
+
+#### Scenario: Initialization becomes stale or incomplete
+- **WHEN** authority is revoked, the registry or parent/root identity changes after preview, or initialization fails before its descriptor and registry binding are complete
+- **THEN** confirmation is denied or stale and no candidate is created; incomplete directories remain unusable pending explicit recovery and are never silently adopted, overwritten or treated as Markdown authority
+
+#### Scenario: Slice C adopts an existing inbox in place
+- **WHEN** slice C freezes capture using the same lock order, inventories and backs up B candidates and receipts, and separately confirms canonical activation under the migration and publication-authority gates
+- **THEN** it reuses the same root and inbox without reimport, renumbering, automatic acceptance or changes to original identity, intentHash, provenance, submission receipts or review state; canonical publication receipts remain separate
+- **AND** captures committed before the freeze remain present, blocked captures revalidate after unfreezing, and retries including lost responses return their original B receipt without creating a second candidate or inbox; failed, interrupted, repeated or rolled-back adoption preserves all candidate state and prevents unconfirmed canonical publication
+
+### Requirement: Stable candidate identity and intent-bound replay
+Slice B SHALL use the fixed identity tuple K = (projectID, runtime, nativeRunID, candidateID) with bounded, unambiguous encoding. sourceHash, extractorVersion, memoryRoot and calling worktree SHALL NOT be part of K. Manual claims without a native run SHALL use an explicitly manual stable capture batch ID retained from the first preview rather than fabricate run evidence or allocate a new batch on retry. A versioned canonical UTF-8 intent envelope SHALL cover K, exact content and Type, trigger, original workspace and touched files, all source/evidence references and hashes, extractor name/version, submitted createdAt, initial trust/verification and explicit revision lineage. The schema SHALL define deterministic key ordering, array order and missing values, reject unknown fields, preserve content bytes and exclude only server-generated receipts/timestamps and transport/storage metadata. The trusted boundary SHALL compute and validate SHA-256 intentHash independently of the caller. K, intentHash and the original submission receipt SHALL become visible together in one immutable no-replace candidate envelope. Authorized replay SHALL look up K before considering intent differences.
+
+#### Scenario: Same identity and intent across worktrees
+- **WHEN** authorized producers concurrently submit or retry the same K and intent from different registered worktrees, retaining the original source workspace and submitted timestamp
+- **THEN** exactly one candidate and submission receipt exist and every successful replay returns that original receipt without changing timestamps or review state, even after later canonical publication
+
+#### Scenario: Content or provenance changes under the same identity
+- **WHEN** the same K is submitted with changed content, sourceHash, evidence reference or extractorVersion, including a race between different intents
+- **THEN** the changed intent conflicts instead of obtaining a new key or file; at most one initial intent succeeds and the original envelope, receipt and review state remain unchanged
+
+#### Scenario: Explicit re-extraction creates a new candidate
+- **WHEN** an operator explicitly confirms re-extraction or revision using changed evidence or an extractor version
+- **THEN** a new candidateID and intent are allocated with revises pointing to the previous K and intentHash, preserving the old candidate and receipt without automatic trust elevation, acceptance or canonical publication
+
+#### Scenario: Candidate response is lost or process crashes
+- **WHEN** candidate submission fails before atomic visibility or its response is lost after visibility and the producer retries after restart or B-to-C adoption
+- **THEN** lookup by the original K and validated intent creates at most one complete candidate or recovers its original receipt; success requires syncing the complete temporary envelope before no-replace publication and the parent directory afterwards, unknown durability is explicitly reconciled without allocating a new identity, and corrupt or incomplete committed envelopes require explicit recovery rather than replacement
+
 ### Requirement: Reviewable single-writer publication
 Producers SHALL publish independent inbox candidates without overwriting each other. The Memory Manager SHALL be the sole canonical publication path through an exact authorized and confirmed Gateway plan, using one shared project lock and crash-consistent atomic publication. Idempotency receipts SHALL bind candidate identity and intent. Conflicting facts SHALL retain both sources and leave current knowledge unchanged until explicitly resolved. Before slice C enables publication, maintainers SHALL approve enforced OS isolation or explicitly accept the cooperative-only acceptance difference from issue #69. Status SHALL report that choice accurately. Producer-facing add, update, supersede, import, forget and legacy proposal acceptance SHALL submit candidates or requests, delegate to the trusted Manager, or reject rather than bypass its authority. A confirmation flag SHALL NOT establish Manager authority.
 
 #### Scenario: Concurrent capture and replay
 - **WHEN** multiple producers submit candidates and the same key is replayed
-- **THEN** independent candidate files survive, identical intent reuses its receipt and different content under the same key conflicts without duplicate canonical records
+- **THEN** independent candidate files survive, lookup uses the stable K independently of sourceHash and extractorVersion, identical intent reuses its original submission receipt and changed content or provenance under K conflicts; any later canonical publication requires its own approved plan and receipt
 
 #### Scenario: Contradictory facts or failed publication
 - **WHEN** a candidate contradicts a current fact or publication fails before or after its atomic visibility point

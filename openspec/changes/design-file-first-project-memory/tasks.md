@@ -15,4 +15,11 @@
 - [x] 2.4 Move Manager permission-mode acceptance to C, cover all mutation and legacy acceptance paths, and add long-term-only Git review and three-runtime candidate/native recall AC.
 - [x] 2.5 Re-run applicable offline tests, strict OpenSpec validation and doctor; record actual results in the Draft PR.
 
+## 3. Slice B review amendments (design only)
+
+- [x] 3.1 Define operator-confirmed inbox-only initialization in B with optional A memoryRoot, one per-project binding across worktrees, repeat/conflicting initialization and interrupted-init AC, independent of C and SQLite.
+- [x] 3.2 Specify C's in-place handoff, capture freeze and original candidate/intent/receipt/review-state preservation AC, to execute during C without blocking B or A.
+- [x] 3.3 Fix candidate identity independently of mutable provenance, define canonical intentHash, original receipt replay, content/source/extractor conflicts, explicit re-extraction lineage and crash/retry AC.
+- [x] 3.4 Re-run applicable strict OpenSpec validation, doctor, related Markdown link checks and diff checks; record actual results in PR #77.
+
 No implementation task is marked complete here. Follow-on code work requires separate reviewed slices.

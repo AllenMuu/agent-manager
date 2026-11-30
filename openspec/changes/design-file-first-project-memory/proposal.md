@@ -12,6 +12,8 @@ IOG2-10 / #75 先交付可审查设计，避免重复身份注册、双权威或
 - 提议 Markdown 权威 + Gateway 的逐项目迁移，验证 CLI/MCP/Mem0 旧 writer 隔离、按 owner 回滚及旧提案原代次对账。
 - 将 Manager 权限模式审定、全部写入口门禁及 Git 仅长期 Markdown 审查放到 C，D 要求三端分别提交候选与真实召回证据。
 - 定义 A Resolver → B 手动候选 → C file-first 迁移/检索 → D 原生验收的纵向切片，V2/V3 暂缓。
+- 明确 B 独立执行 inbox-only preview/confirm 初始化、主根/alias 共根、重复初始化及 C 原位接手不丢/不重候选的 AC，不改变 A 的范围。
+- 固定 B 候选身份 K，内容、sourceHash 和 extractorVersion 绑定 intentHash；同 K 同 intent 复用原 receipt、异 intent conflict，重提取显式生成新候选并保留 lineage。
 
 这是设计提案；不在本次实现任何 capability，不改变现行主规范或运行时行为。
 

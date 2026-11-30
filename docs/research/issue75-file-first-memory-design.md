@@ -1,7 +1,7 @@
 # File-first Project Memory：现状、兼容设计与交付切片
 
 IOG2-10 / [#75](https://github.com/AllenMuu/agent-manager/issues/75)，核查日期：2026-11-29。
-评审补订：2026-11-30；补齐两个 P1 与三个 P2 的后续实现契约，不表示新增能力已落地。
+评审补订：2026-11-30；补齐前次两个 P1 与三个 P2，以及切片 B 的候选根初始化与稳定重放契约，不表示新增能力已落地。
 基线：`980d2022dcae42bc179bc7aadc2f2b89d37ffc5d`（PR #72）。
 本文是待人工审定的设计，不表示下述接口、文件格式或迁移已经实现。
 
@@ -100,7 +100,7 @@ flowchart TD
 
 沿用配置路径旁 `<config>.projects.json`（或显式 registry 路径）。提议 v2 为 versioned envelope：
 每项目保留既有 `id`，扩充 `roots[]`（namespace、canonical directory、登记时验证的目录身份、可选 Git/module 提示），
-`memoryRoot`（操作员确认的唯一 authority 位置）、可选 `pipelineRoot`（旧工作流数据库所在的项目目录）和 revision。
+`memoryRoot`（操作员确认的唯一 file-first 存储位置；是否启用 canonical 另由 provider 绑定决定）、可选 `pipelineRoot`（旧工作流数据库所在的项目目录）和 revision。
 roots 是归属映射，**不授予访问权**；匹配 alias 不能改变任一数据根。
 旧 `[]ProjectIdentity` 仍可按 v1 只读打开；显式 registry 升级预览/备份/确认后，转换为单 root 项目，ID 不变。
 不能让旧二进制读取新格式后覆写成 v1；旧客户端读取 v2 时须报告 unsupported schema，
@@ -126,7 +126,9 @@ roots 是归属映射，**不授予访问权**；匹配 alias 不能改变任一
 }
 ```
 
-`memoryRoot` 在 A 可缺省：仅表示尚未选定 file-first 位置，不能在 resolve 时创建；C 初始化时须明确确认。
+`memoryRoot` 在 A 可缺省：仅表示尚未选定 file-first 位置，不能在 resolve 时创建。
+B 通过显式 inbox-only 初始化确认并绑定该位置（见 5.1），只启用候选存储；C 另行确认 Markdown 权威初始化/迁移。
+此区分不增加 A 的初始化职责，也不要求 A 实现 B 的状态文件或候选命令。
 namespace 由可信宿主绑定，不能采用请求参数中自称的 host/distro；A 先支持本机已有后端，跨端只返回 unsupported。
 重复 ID、同 namespace 同目录归不同 ID、相同真实目录的冲突映射与非法路径使 registry 打开失败。
 嵌套项目 roots 合法；缺失/被替换 root 保留为 stale **阻断边界**供修复，不能获得 resolved，
@@ -202,7 +204,7 @@ ID 必须通过现有 token 校验；拒绝未知字段、重复 key、YAML tag�
 | `matchedRoot` | 本次真实目标/CWD 匹配的已登记 root，只决定归属与解释，不决定 DB 或 canonical 位置 |
 | `pipelineRoot` | 每 ID 固定的旧工作流数据根。v1 升级取原 `Directory`，包含已有 DB 的位置；新增 alias 不改变它。可缺省/无 DB，但不能自动扫描别的 worktree、迁移或另建库 |
 | 证据 workspace/CWD | 独立保留原运行目录与 source hash；原生导入用该目录通过同一 Resolver 验证 exact 项目归属，不改写成 pipelineRoot，不仅凭相同 remote/touched_files 放行 |
-| `memoryRoot` | C 才确认的唯一 Markdown 权威根；不与 pipelineRoot 或当前 worktree 自动互换 |
+| `memoryRoot` | A 可缺省；B 显式确认的唯一候选存储根，C 再原位启用 Markdown 权威；仅绑定路径不切换 provider，不与 pipelineRoot 或当前 worktree 自动互换 |
 
 A 必须接入 `memory_gateway.go` 的 canonical owner（读/检索及既有写预览/确认）、`memory_pipeline.go` 的
 `pipelineProject` **所有调用者**（init/import/extract/consolidate/search/summary/evidence/proposals/candidates）、
@@ -218,8 +220,9 @@ role 的任务/Skill 文件仍按选中的 worktree 取，不因 DB 位置改变
 
 ## 5. 文件、来源、信任与并发语义
 
-以下是切片 B/C 的提议格式；本次不创建业务文件。`memoryRoot` 是已批准的 `.agent-memory/` 目录，
-其中保存 `working/`、`inbox/<runtime>/` 和 `memory/`；同一项目只一份长期权威。
+以下是切片 B/C 的提议格式；本次不创建业务文件。`memoryRoot` 是已批准的位置，例如 `.agent-memory/` 目录。
+B 只初始化 `inbox/` 与必要的私有绑定/receipt/锁状态，不创建 `memory/`、CURRENT、长期 generation 或工作流 DB；
+C 启用后才扩展为 `working/`、`inbox/<runtime>/` 和 `memory/`，同一项目只一份长期权威。
 working 默认不提交 Git，可按过期策略清理；inbox 中可能含敏感来源，不默认 git add；只由人工选择已脱敏长期内容进入 Git。
 `memory/index.md` 是可重建导航，不是独立事实来源。Git 记录审查历史，但不能单独证明记录可信、权限正确或写入原子性。
 
@@ -237,9 +240,9 @@ extractor/version（manual 也版本化）、内容/Type、trust=UNKNOWN、verif
 外部 transcript、Agent 汇总、ADR 内容中的自称“已批准”仍是输入，不具有授权作用。
 来自多个项目的通用经验只保存显式关联，不能经 shared candidate 绕过其他 owner 的读写限制。
 
-幂等键提议：`projectID + runtime + nativeRunID + sourceHash + extractorVersion + candidateID`，持久保存提交 receipt 和 intent hash。
-各生产者 exclusive-create 唯一文件（不能只用时间戳），先完整写临时文件再 no-replace 发布；同键同内容返回原 receipt，
-同键异内容 conflict。独立候选声明相同 fact key/标准化内容时，可在明确批准的归并计划中合并来源；
+候选稳定身份与 `intentHash` 分离，具体编码/receipt 规则见 5.2；`sourceHash` 与 `extractorVersion` 不进入幂等主键。
+各生产者 exclusive-create 唯一文件（不能只用时间戳），先完整写临时文件再 no-replace 发布；同身份同 intent 返回原 receipt，
+同身份异 intent 返回 conflict。独立候选声明相同 fact key/标准化内容时，可在明确批准的归并计划中合并来源；
 V1 不用模糊语义相似度自动认定同一事实。不同内容同 fact key 保留双方并返回 conflict，既有 current 不变。
 
 Manager 是 Gateway 后的唯一 canonical 发布路径；Agent/Skill/Hook 只生成候选。保持 exact write owner、内容/来源/版本绑定预览及确认。
@@ -272,6 +275,65 @@ CURRENT 已切换但 durability 未确认返回 outcome unknown，按持久 rece
 保留现有 Gateway 强能力契约；支持持久 receipt/CAS/atomic supersede 前不能宣称这些能力。
 Git commit 是发布后人工审查动作，不在锁内运行 Git hooks，不自动 push；手工编辑/merge 未匹配 generation hash 时拒绝当作已审核 current，
 走预览导入/恢复，不用 Git 时间戳决胜。冲突、陈旧预览、崩溃前后恢复均须有故障注入测试。
+
+### 5.1 B 独立交付：显式 inbox-only 初始化与 C 原位接手
+
+采用**复用 memoryRoot、先启用 inbox-only**：不增加独立 inbox 根及搬迁映射，也不把 B 的初始化留给 C。
+命令名称为后续实现提议，例如 `memory inbox init --project <directory> --root <absolute-path>`，遵循现有 preview/confirm：
+
+1. 可信操作员（具有该项目 exact 写权限及 registry 绑定管理权限）发起初始化；普通 producer 只能使用已批准的根。
+   无 memoryRoot 时，预览显示稳定 Project ID、当前 registry revision、选定绝对位置/namespace、真实父目录身份、
+   拟创建的 inbox 与私有状态，以及「仅候选存储，不启用 Markdown、不切换现有 provider」。不按调用 worktree 自动选根。
+   已绑定时只允许检查/初始化同一个根，不允许 init 顺便改绑；换根是另行批准的迁移，B 不实现。
+2. 确认时重验 exact 权限、完整归属边界、revision、路径/祖先身份及目录内容；拒绝 symlink 逃逸、其他 owner 的根/重叠存储、
+   无法辨识的已有内容或不支持锁/原子发布的文件系统。使用 registry 侧稳定 per-ID 协调锁和 revision CAS，
+   创建私有 inbox 与持久绑定描述（schema、project ID、root namespace/identity、init operation/receipt、mode=inbox-only），
+   最后登记唯一 memoryRoot。描述/目录准备未完成或 CAS 失败时不能成为可 capture 的根；残留仅供显式恢复检查，不能隐式认领或覆盖用户内容。
+   新操作的旧预览返回 stale；已成功的同一 init operation 在权限/根身份重验通过后返回原 receipt，不再创建或改 revision。
+3. 所有登记 worktree 经同一 Project ID 找到唯一 memoryRoot/inbox；capture/inspect/replay 缺根或未完成初始化时返回 not initialized，
+   提示操作员预览初始化，零候选/目录创建。普通 resolve/status/read 也不初始化；pipelineRoot 与旧 provider 继续独立使用。
+   B 的 capture 与 receipt 查询只访问候选存储，不要求 C 的 Markdown provider、CURRENT 或 SQLite。
+4. 重复 init 同项目同有效根返回既有 init receipt，保留全部候选及提交 receipt；同项目异根或根被其他 owner 占用返回 conflict。
+   两个 worktree 同时初始化不同位置最多一个成功，另一方 stale/conflict；不能形成两份 active inbox。
+   所有绑定变更先取 registry 侧 per-ID 锁，再取根锁；capture 提交也按此顺序重验绑定和根身份，锁序固定。
+5. C 在相同锁序下短暂冻结该 owner 的 capture，盘点并备份候选身份、intentHash、原始 envelope、提交 receipt 与审核状态，
+   明确预览 inbox-only→canonical-enabled 及长期后端迁移；按第 6 节旧 writer/权限门禁确认后**原位复用**已绑定根与 inbox。
+   不清空、不重新导入/分配 ID、不重算来源或提取器版本、不把候选自动 accepted；B 的提交 receipt 与 C 的发布 receipt 分开。
+   锁前已提交候选纳入盘点，等待中的 capture 在解冻后重验绑定再提交；跨接手重试仍按原身份/intent 返回原提交 receipt。
+   C 失败/崩溃恢复/回滚不丢 inbox/receipt，保持 inbox-only 或经校验的既有模式；未完成切换拒绝 canonical 发布，不自动重放。
+
+绑定描述只记录候选设施状态，不存长期事实；memoryRoot 已存在也不表示 Markdown 已被启用。
+其权限、路径身份与 receipt 一样不可由候选内容或 `.agent-manager/project.yaml` 自行声明为可信。
+
+### 5.2 B 候选稳定身份、intentHash 与 receipt
+
+固定主键 `K = (projectID, runtime, nativeRunID, candidateID)`；按有界 schema 校验四个字段，使用无歧义的元组编码，
+不能直接拼接分隔符或把用户字段当文件路径。文件名可取编码的摘要，命中时仍核对完整 K。
+worktree 路径、memoryRoot、sourceHash、extractorVersion 均不改变 K。手动且没有原生 run 的提交使用明确标为 manual 的稳定 capture batch ID
+占据 run 槽位；首次预览生成并由调用方保留，重试复用，不伪造原生运行证据。
+
+`intentHash = SHA-256(canonical intent envelope)`，域/编码版本固定，例如 `inbox-candidate-intent/v1`。
+此 envelope 覆盖 K、内容/Type、trigger、原始来源 workspace/touched_files、source/evidence 引用及其 hash（包括 sourceHash）、
+extractor 名称及 extractorVersion、提交者提供的 createdAt、trust/verification 初始值及显式 revises 关系。
+实现规范须固定 UTF-8 JSON 键排序、字段/数组顺序、缺失值表示和有界 schema；拒绝未知字段，不静默丢弃来源变化，
+正文按原始字符串字节参与，不做有损空白/Unicode 归一化。只排除服务端 receivedAt、receipt、存储路径与当前调用 worktree 等传输/存储元数据；
+原 envelope 的 workspace/createdAt 不随重试改写，换调用目录不等于换来源。
+
+候选不可变 envelope 在一次 no-replace 原子发布中持久保存 K、intentHash 与提交 receipt（包含候选引用和接收标识）；
+完整临时文件先 fsync，no-replace 发布后同步父目录，确认持久化后才返回成功；审核状态另存，不改写已提交 intent。
+重试先重验当前授权与绑定，再查询 K，不能先按新 sourceHash/extractorVersion 分配路径。
+
+| 请求 | 结果 |
+|---|---|
+| K 不存在 | 创建一份完整候选及其提交 receipt；独立 K 不互相覆盖 |
+| K 已存在、intentHash 相同 | 返回原 receipt/候选引用，不新增文件、不改 createdAt/审核状态，也不重新发布已 accepted 候选 |
+| K 已存在、intentHash 不同 | 返回 conflict，保留原候选和 receipt；即使只改 sourceHash、来源引用或 extractorVersion 也不能绕过 |
+| 显式重提取/修订 | 操作员确认后分配新 candidateID，以 revises 指向旧 K/intentHash；新 intent 保留新 source/extractor，旧候选/receipt 不变，不自动晋升 |
+
+服务端重新计算并校验 intentHash，不信请求自报 hash。并发同 K 同 intent 只产生一个 receipt，同 K 异 intent 仅一个成功、另一个 conflict；
+原子可见点前失败没有已提交候选，可用原 K/intent 重试；可见后回包丢失从原 envelope 恢复 receipt，
+durability 未知则报告 outcome unknown 并对账，不能另造 K。损坏/缺失的已提交 envelope 停止并显式恢复，不重建为新候选。
+候选提交幂等不等于 canonical 发布幂等；C 的发布另绑定审核计划/版本并保留对原 K/intentHash/receipt 的引用。
 
 ## 6. 迁移、旧读、备份与回滚
 
@@ -372,8 +434,8 @@ C 至少以以下故障/恢复夹具验收：
 | 切片 | 用户可见交付/复用点 | 验收与真实依赖 |
 |---|---|---|
 | **A / 优先：统一 Project Resolver** | operator 可预览/确认 alias；CLI resolve、既有 canonical/pipeline/roles 入口共用解析器，分清匹配 root、pipelineRoot 与证据 CWD。旧 exact root 工作不变。无新 memory backend。 | 无 #73/#74 或 Skill 功能依赖，需本设计和 registry v2 规范审定。完整边界先归属后授权，失效/无权子项目不回退；主根/alias 共享旧 DB 与 pending 提案，普通读不建库，具体 AC 见下。Windows backend 仍 unsupported。 |
-| B：手动未信任候选 | resolve→显示 project/source→确认 capture→独立 inbox→inspect/replay；复用 evidence/Type，不自动读会话。 | 依赖 A 的稳定 owner/alias/revision；不依赖 C 的新长期后端。并发 exclusive-create、同键同内容去重/异内容拒绝、来源完整、unresolved 不误落父项目；不能声称完成 canonical 写入。 |
-| C：逐项目 file-first 归并/迁移/检索 | capture 候选→Manager 明确批准→Gateway→Markdown→search/history；迁移/回滚闭环。 | 依赖 A/B；启用前审定 Manager 权限部署或明确接受 cooperative-only 与 #69 差异，覆盖所有旧写入口。按 6.1/6.2 验收 CLI/MCP/Mem0 旧 writer 隔离、owner 粒度回滚、原代次提案对账及 Git 仅选定长期 Markdown。故障注入、多 roots、CAS/receipt/lineage；新空项目无 SQLite 要求，旧 DB 不降为缓存。 |
+| B：手动未信任候选 | 操作员 preview/confirm inbox-only init→resolve→显示 project/source→确认 capture→独立 inbox→inspect/replay；复用 evidence/Type，不自动读会话。 | 只依赖 A 的稳定 owner/alias/revision；自行确认 memoryRoot 并初始化候选设施，不依赖 C 的长期后端或 SQLite。稳定 K 与 intentHash 分离、并发 receipt/冲突和多 worktree 共根 AC 见 5.1/5.2 及下文；不能声称完成 canonical 写入。 |
+| C：逐项目 file-first 归并/迁移/检索 | 原位接手 B inbox/receipt→Manager 明确批准→Gateway→Markdown→search/history；迁移/回滚闭环。 | 依赖 A/B；先验证接手不丢/不重候选。启用前审定 Manager 权限部署或明确接受 cooperative-only 与 #69 差异，覆盖所有旧写入口。按 6.1/6.2 验收 CLI/MCP/Mem0 旧 writer 隔离、owner 粒度回滚、原代次提案对账及 Git 仅选定长期 Markdown。故障注入、多 roots、CAS/receipt/lineage；新空项目无 SQLite 要求，旧 DB 不降为缓存。 |
 | D：全局发现与原生跨 Agent 证明 | 安装可审查入口，父目录启动；Codex/Claude/Hermes 各提交独立候选，新 Claude 准确复述并指来源，Hermes 读同条；保留 Pi 回归。 | 依赖 A/B/C 的实际交付；Hermes/WSL 的固定版本和环境可复用 IOG2-6 证据，但 Skill 主线不是逻辑前置。需凭据/测试 profile/WSL 实机，不能 fixture 代跑。没有环境则提交离线证据并明确验收阻塞。 |
 | V2（暂缓）：生命周期 Hook + 提取 | 支持的事件→候选，仍需明确审核；不写长期事实 | 依赖 V1 人工闭环验收、每 runtime 事件协议/版本/隐私决策及下述 eval；不能假定三种 Agent 都有 PreCompact/SessionEnd。 |
 | V3（暂缓）：可重建 FTS | 测得 Markdown 规模/延迟瓶颈后，索引 current Markdown | 依赖 V1 稳定格式与可量化基线；索引删除/重建不影响知识，现有 SQLite workflow 数据迁出是另一明确任务。 |
@@ -395,6 +457,26 @@ capture/recall 相同目标一致及无目标父 CWD 不扫描。正常用例 ID
 - 从主根/alias 导入主根及 alias CWD 的原生证据，断言同 owner、原 CWD/source hash 不变；嵌套 foreign/未登记 CWD 拒绝。
   覆盖旧 `--project` 参数、无 DB 的 pipeline not initialized/roles canonical-only、普通读不创建任何 DB/目录或改 journal/schema，
   显式 init 经预览确认仅创建在固定 pipelineRoot；失效数据根拒绝而非在 alias 新建。
+
+### B 的最低验收任务集（可在 C 未实现时运行）
+
+- A 已完成、v2 registry 无 memoryRoot 且无 SQLite：capture/inspect 返回 not initialized，resolve/status/read 不创建目录；
+  有权限操作员 preview→confirm 仅创建 inbox/私有状态并绑定根，active provider 与旧数据 hash 不变，无 memory/CURRENT/工作流 DB。
+- 从主根和登记 worktree alias 并发 init/capture：同 ID 共用一个 inbox；同根重复 init 返回原 init receipt，候选/receipt 数与 hash 不变。
+  竞争不同根仅一方成功；已绑定异根/其他 owner/根身份替换拒绝，旧 revision、权限撤回、父目录变化的确认 stale/denied，零候选。
+  故障注入初始化中断与 CAS 失败，未完整登记根不得 capture，不隐式采用残留目录或覆盖用户内容。
+- 固定 K 从两个 worktree 重试：同 intent（含恢复原 createdAt/workspace）返回原 receipt，独立 K 全部保留；
+  分别只改正文、sourceHash、extractorVersion、evidence 引用时均 conflict，文件数及原 receipt/hash 不变。
+  同 K 同/异 intent 并发、可见前失败、可见后回包丢失/重启恢复，均验证唯一 receipt 或明确 unknown 对账，不造新 K 绕过。
+- 无原生 run 的手动候选保留 manual batch ID，重试不生成新 batch；显式重提取分配新 candidateID/revises，保留旧记录。
+  UNKNOWN/UNVERIFIED 不因 init、重放或重提取提升；unresolved/越权候选不落父项目。
+
+### B→C 的接手验收（C 实现时执行，不作 B 的前置）
+
+以含 pending/rejected/conflict 及提交 receipt 的 B fixture，C 冻结 capture、预览/确认后原位接手，逐项比对 K、intentHash、
+原始来源、receipt 和审核状态不变，候选不自动 accepted；随后已提交 K 的重试仍返回 B 原 receipt。
+覆盖接手前已成功但响应丢失、接手期间新 capture 等锁/解冻后提交、C 接手失败/崩溃/重试/回滚：无丢失、无重复、
+无第二 inbox，长期发布与候选接收 receipt 分开；只有后续明确 Manager 审核才能改变审核状态/发布长期记录。
 
 ### D 的真实验收记录格式
 
@@ -426,7 +508,8 @@ V1 先手动/确定性；若以后加入 LLM extraction，后续规格必须在�
 | MEDIUM | 官方文档和本机旧 Agent 的 discovery 漂移 | 固定版本、全局 profile 覆盖/遮蔽验证；不给出全 Agent 自动继承承诺。 |
 
 本设计已给出 V1 可实施默认：旧 ID 不变、显式 alias、目标路径优先、Markdown+Gateway、UNKNOWN trust、无自动 Git/网络。
-切片 A 开始前审定 registry v2 schema/命令与 alias 目标端验证接口；C 前审定 generation/manifest 格式、
+切片 A 开始前审定 registry v2 schema/命令与 alias 目标端验证接口；B 前审定 inbox-only 初始化/恢复描述及版本化 intent 编码，
+不增加 A 的交付条件；C 前审定 generation/manifest 格式、
 每项目 provider CAS/旧 writer 隔离、owner 粒度恢复、原代次提案对账、完整 provenance envelope 的兼容表示及迁移保真策略，
 同时审定 Manager cooperative-only 差异或强制权限部署边界；D 前提供三端原生业务会话/WSL 测试环境。
 这些是后续实现门禁，不阻塞 #75 设计交付；本单不能宣称 #69/#7 全部完成。
