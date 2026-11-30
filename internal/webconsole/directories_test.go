@@ -2,6 +2,7 @@ package webconsole
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -9,6 +10,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -104,6 +106,9 @@ func TestDirectoryBrowseReplacementBeforeOpen(t *testing.T) {
 			t.Fatal(err)
 		}
 		if err := os.Symlink(outside, filepath.Join(home, "safe")); err != nil {
+			if errors.Is(err, os.ErrPermission) || (runtime.GOOS == "windows" && errors.Is(err, syscall.Errno(1314))) {
+				t.Skipf("symlink privilege unavailable: %v", err)
+			}
 			t.Fatal(err)
 		}
 	}
@@ -168,12 +173,18 @@ func TestDirectoryBrowsePinsHome(t *testing.T) {
 		t.Fatal(err)
 	}
 	moved := h + "-moved"
-	if err := os.Rename(h, moved); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.Remove(h); _ = os.Rename(moved, h) })
-	if err := os.Symlink(outside, h); err != nil {
-		t.Skip(err)
+	if runtime.GOOS == "windows" {
+		if err := os.Rename(h, moved); err == nil {
+			t.Fatal("renaming an open Home unexpectedly succeeded")
+		}
+	} else {
+		if err := os.Rename(h, moved); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Remove(h); _ = os.Rename(moved, h) })
+		if err := os.Symlink(outside, h); err != nil {
+			t.Skip(err)
+		}
 	}
 	r := request(t, s, http.MethodGet, "/api/v1/directories", "")
 	if r.Code != 200 || strings.Contains(r.Body.String(), "outside-child") || !strings.Contains(r.Body.String(), "real-child") {
