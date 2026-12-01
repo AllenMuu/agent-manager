@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 
 	"github.com/AllenMuu/skill-manager/internal/adapter"
 	"github.com/AllenMuu/skill-manager/internal/config"
@@ -61,9 +63,22 @@ func newRoleContextCommand(rootOptions *rootOptions) *cobra.Command {
 				return err
 			}
 		}
+		dataRoot := project
+		_, localDBErr := os.Stat(filepath.Join(project, ".agent-manager", "memory.db"))
+		_, registryErr := os.Lstat(rootOptions.configPath + ".projects.json")
+		hasRegistry := rootOptions.configPath != "" && !os.IsNotExist(registryErr)
+		resolvePipeline := !disableMemoryPipeline && (loaded.Memory != nil || registryPath != "" || hasRegistry || localDBErr == nil)
+		if resolvePipeline {
+			resolvedOwner, resolvedRoot, e := pipelineProject(rootOptions, memoryOwnerOptions{project: project, registry: registryPath})
+			if e != nil {
+				return e
+			}
+			owner = resolvedOwner
+			dataRoot = resolvedRoot
+		}
 		pipelineStore, pipelineErr := (*memorypipeline.Store)(nil), memorypipeline.ErrPipelineNotInitialized
-		if !disableMemoryPipeline {
-			pipelineStore, pipelineErr = memorypipeline.OpenProjectStoreReadOnly(project)
+		if resolvePipeline {
+			pipelineStore, pipelineErr = openResolvedPipelineStore(rootOptions, memoryOwnerOptions{project: project, registry: registryPath}, dataRoot, true)
 		}
 		if pipelineErr == nil {
 			if owner.Kind != memory.OwnerProject {

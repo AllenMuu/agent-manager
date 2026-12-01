@@ -374,6 +374,11 @@ func (s *Store) writeTx(ctx context.Context, projectID string, operation func(*s
 	if s == nil || s.db == nil {
 		return errors.New("memory pipeline store is closed")
 	}
+	if s.boundaryCheck != nil {
+		if err := s.boundaryCheck(); err != nil {
+			return err
+		}
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
