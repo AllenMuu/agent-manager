@@ -3,6 +3,7 @@ package webconsole
 import (
 	"errors"
 	"net/http"
+	"os"
 	"runtime"
 	"strings"
 
@@ -207,6 +208,8 @@ func (s *Server) handleReadAPI(w http.ResponseWriter, r *http.Request) bool {
 		s.handleResources(w, project)
 	case "diagnostics":
 		s.handleDiagnostics(w, project)
+	case "hermes-diagnostics":
+		s.handleHermesDiagnostics(w, project)
 	case "operations":
 		if len(parts) != 6 || parts[5] != "latest" {
 			return false
@@ -216,6 +219,23 @@ func (s *Server) handleReadAPI(w http.ResponseWriter, r *http.Request) bool {
 		return false
 	}
 	return true
+}
+
+func (s *Server) handleHermesDiagnostics(w http.ResponseWriter, project *registeredProject) {
+	context, err := adapter.ResolveHermesContext(s.homeDir, os.Getenv("HERMES_HOME"), "")
+	if err != nil {
+		writeAPIError(w, http.StatusConflict, "hermes_context_unavailable", "Hermes profile root is unavailable or ambiguous; select an effective HERMES_HOME on the server.")
+		return
+	}
+	diagnostic, err := context.ProjectDiagnostics(project.Path)
+	if err != nil {
+		writeAPIError(w, http.StatusConflict, "hermes_diagnostics_unavailable", "Hermes discovery settings could not be read safely.")
+		return
+	}
+	writeJSON(w, http.StatusOK, struct {
+		Root string `json:"root"`
+		adapter.HermesProjectDiagnostics
+	}{context.Root, diagnostic})
 }
 
 func (s *Server) currentProject() *registeredProject {
