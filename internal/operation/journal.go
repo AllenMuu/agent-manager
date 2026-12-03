@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"sort"
 	"time"
 
 	"github.com/AllenMuu/skill-manager/internal/resource"
@@ -41,6 +42,7 @@ type Entry struct {
 	After            []Snapshot        `json:"after"`
 	Materializations []Materialization `json:"materializations,omitempty"`
 	LinkDependencies []LinkDependency  `json:"linkDependencies,omitempty"`
+	TargetContexts   []TargetContext   `json:"targetContexts,omitempty"`
 }
 
 // LinkDependency stores the exact pre-operation reference chain used by a
@@ -237,6 +239,10 @@ func (j *Journal) RecordPlanWithEvidence(plan Plan, before, after []Snapshot, ma
 	if err := validateMetadata(version, kind); err != nil {
 		return err
 	}
+	contexts, err := normalizedTargetContexts(plan.TargetContexts, before, after)
+	if err != nil {
+		return err
+	}
 	entries, err := j.entries()
 	if err != nil {
 		return err
@@ -244,7 +250,7 @@ func (j *Journal) RecordPlanWithEvidence(plan Plan, before, after []Snapshot, ma
 	if batchID != "" {
 		for _, existing := range entries {
 			if existing.BatchID == batchID {
-				if existing.Operation == plan.Operation && reflectSnapshotsEqual(existing.Before, before) && reflectSnapshotsEqual(existing.After, after) {
+				if existing.Operation == plan.Operation && reflectSnapshotsEqual(existing.Before, before) && reflectSnapshotsEqual(existing.After, after) && reflect.DeepEqual(existing.TargetContexts, contexts) {
 					return nil
 				}
 				return fmt.Errorf("batch %s already has different journal evidence", batchID)
@@ -312,7 +318,7 @@ func (j *Journal) RecordPlanWithEvidence(plan Plan, before, after []Snapshot, ma
 	if err := SyncPaths(afterPaths); err != nil {
 		return err
 	}
-	entries = append(entries, Entry{Version: version, ResourceKind: kind, Operation: plan.Operation, BatchID: batchID, At: time.Now().UTC(), Before: before, After: after, Materializations: owned, LinkDependencies: ownedDependencies})
+	entries = append(entries, Entry{Version: version, ResourceKind: kind, Operation: plan.Operation, BatchID: batchID, At: time.Now().UTC(), Before: before, After: after, Materializations: owned, LinkDependencies: ownedDependencies, TargetContexts: contexts})
 	return j.write(entries)
 }
 
@@ -552,7 +558,7 @@ func (j *Journal) previewUndo() (Plan, []Entry, error) {
 			return Plan{}, nil, err
 		}
 	}
-	plan := Plan{Version: entry.Version, ResourceKind: entry.ResourceKind, Operation: "undo " + entry.Operation}
+	plan := Plan{Version: entry.Version, ResourceKind: entry.ResourceKind, Operation: "undo " + entry.Operation, TargetContexts: append([]TargetContext(nil), entry.TargetContexts...)}
 	for _, snapshot := range entry.Before {
 		plan.Changes = append(plan.Changes, Change{Path: snapshot.Path, Action: "restore pre-operation state"})
 	}
@@ -1021,6 +1027,11 @@ func (j *Journal) entries() ([]Entry, error) {
 		if err := validateMaterializations(entries[i]); err != nil {
 			return nil, err
 		}
+		contexts, err := normalizedTargetContexts(entries[i].TargetContexts, entries[i].Before, entries[i].After)
+		if err != nil {
+			return nil, err
+		}
+		entries[i].TargetContexts = contexts
 		if j.ValidateEntry != nil {
 			if err := j.ValidateEntry(entries[i]); err != nil {
 				return nil, err
@@ -1028,6 +1039,48 @@ func (j *Journal) entries() ([]Entry, error) {
 		}
 	}
 	return entries, nil
+}
+
+// normalizedTargetContexts validates evidence against both sides of a
+// journal record and gives comparisons a stable order. It does not establish
+// that a root or destination is trusted by the caller.
+func normalizedTargetContexts(input []TargetContext, before, after []Snapshot) ([]TargetContext, error) {
+	if len(input) == 0 {
+		return nil, nil
+	}
+	result := append([]TargetContext(nil), input...)
+	seen := make(map[string]bool, len(result))
+	for _, context := range result {
+		if context.Agent == "" || (context.Scope != "project" && context.Scope != "global") ||
+			!filepath.IsAbs(context.TargetRoot) || filepath.Clean(context.TargetRoot) != context.TargetRoot ||
+			!filepath.IsAbs(context.TargetPath) || filepath.Clean(context.TargetPath) != context.TargetPath {
+			return nil, fmt.Errorf("invalid target context")
+		}
+		key := context.Scope + "\x00" + context.TargetPath
+		if seen[key] {
+			return nil, fmt.Errorf("duplicate target context")
+		}
+		seen[key] = true
+		for _, snapshots := range [][]Snapshot{before, after} {
+			found := false
+			for _, snapshot := range snapshots {
+				if snapshot.Path == context.TargetPath {
+					found = true
+					break
+				}
+			}
+			if !found {
+				return nil, fmt.Errorf("target context does not match journal snapshots")
+			}
+		}
+	}
+	sort.Slice(result, func(i, j int) bool {
+		if result[i].TargetPath != result[j].TargetPath {
+			return result[i].TargetPath < result[j].TargetPath
+		}
+		return result[i].Scope < result[j].Scope
+	})
+	return result, nil
 }
 
 func validateMaterializations(entry Entry) error {

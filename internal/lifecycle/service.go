@@ -341,8 +341,13 @@ func (s *Service) previewMany(project string, skills []catalog.Skill, targets []
 }
 
 func samePlan(left, right operation.Plan) bool {
-	if left.Version != right.Version || left.ResourceKind != right.ResourceKind || left.Operation != right.Operation || len(left.Changes) != len(right.Changes) || len(left.Warnings) != len(right.Warnings) {
+	if left.Version != right.Version || left.ResourceKind != right.ResourceKind || left.Operation != right.Operation || len(left.Changes) != len(right.Changes) || len(left.Warnings) != len(right.Warnings) || len(left.TargetContexts) != len(right.TargetContexts) {
 		return false
+	}
+	for i := range left.TargetContexts {
+		if left.TargetContexts[i] != right.TargetContexts[i] {
+			return false
+		}
 	}
 	for i := range left.Changes {
 		if left.Changes[i] != right.Changes[i] {
