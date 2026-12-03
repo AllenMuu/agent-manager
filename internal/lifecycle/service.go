@@ -344,10 +344,15 @@ func samePlan(left, right operation.Plan) bool {
 	if left.Version != right.Version || left.ResourceKind != right.ResourceKind || left.Operation != right.Operation || len(left.Changes) != len(right.Changes) || len(left.Warnings) != len(right.Warnings) || len(left.TargetContexts) != len(right.TargetContexts) {
 		return false
 	}
-	for i := range left.TargetContexts {
-		if left.TargetContexts[i] != right.TargetContexts[i] {
+	contexts := make(map[operation.TargetContext]int, len(left.TargetContexts))
+	for _, context := range left.TargetContexts {
+		contexts[context]++
+	}
+	for _, context := range right.TargetContexts {
+		if contexts[context] == 0 {
 			return false
 		}
+		contexts[context]--
 	}
 	for i := range left.Changes {
 		if left.Changes[i] != right.Changes[i] {

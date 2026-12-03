@@ -12,6 +12,7 @@ import (
 	"reflect"
 	"runtime"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/AllenMuu/skill-manager/internal/resource"
@@ -1055,6 +1056,10 @@ func normalizedTargetContexts(input []TargetContext, before, after []Snapshot) (
 			!filepath.IsAbs(context.TargetRoot) || filepath.Clean(context.TargetRoot) != context.TargetRoot ||
 			!filepath.IsAbs(context.TargetPath) || filepath.Clean(context.TargetPath) != context.TargetPath {
 			return nil, fmt.Errorf("invalid target context")
+		}
+		rel, err := filepath.Rel(context.TargetRoot, context.TargetPath)
+		if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return nil, fmt.Errorf("target context destination is outside its root")
 		}
 		key := context.Scope + "\x00" + context.TargetPath
 		if seen[key] {

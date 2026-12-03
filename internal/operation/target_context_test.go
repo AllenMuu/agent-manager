@@ -162,3 +162,33 @@ func TestTargetContextRejectsDuplicateAndUnrelatedSnapshots(t *testing.T) {
 		}
 	}
 }
+
+func TestTargetContextRejectsDestinationOutsideRoot(t *testing.T) {
+	root := t.TempDir()
+	target := filepath.Join(root, "project-other", "skills", "demo")
+	if err := os.MkdirAll(filepath.Dir(target), 0755); err != nil {
+		t.Fatal(err)
+	}
+	plan := operation.NewPlan("activate")
+	plan.TargetContexts = []operation.TargetContext{{Agent: "codex", Scope: "project", TargetRoot: filepath.Join(root, "project"), TargetPath: target}}
+	j := operation.New(filepath.Join(root, "journal.json"))
+	snap := []operation.Snapshot{{Path: target}}
+	if err := j.RecordPlan(plan, snap, snap); err == nil {
+		t.Fatal("accepted a destination outside the declared root")
+	}
+	entry := operation.Entry{Version: "v1", ResourceKind: "skill", Operation: "activate", Before: snap, After: snap, TargetContexts: plan.TargetContexts}
+	data, err := json.Marshal([]operation.Entry{entry})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(j.Path, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := j.Latest(); err == nil {
+		t.Fatal("loaded a destination outside the declared root")
+	}
+	got, err := os.ReadFile(j.Path)
+	if err != nil || !reflect.DeepEqual(got, data) {
+		t.Fatalf("rejected journal was changed: %v", err)
+	}
+}
