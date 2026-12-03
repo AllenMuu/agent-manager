@@ -24,10 +24,11 @@ var (
 // Store owns only derived memory. The canonical Memory provider and run store
 // remain outside this database.
 type Store struct {
-	db       *sql.DB
-	path     string
-	fts5     bool
-	readOnly bool
+	db            *sql.DB
+	path          string
+	fts5          bool
+	readOnly      bool
+	boundaryCheck func() error
 }
 
 // InitializeProject creates the project-local pipeline database only when the
@@ -172,7 +173,11 @@ func OpenReadOnlyStore(path string) (*Store, error) {
 	if version < 1 || version > schemaVersion {
 		return fail(fmt.Errorf("%w: database has version %d, expected %d for read-only access", ErrUnsupportedSchemaVersion, version, schemaVersion))
 	}
-	return &Store{db: db, path: abs, readOnly: true}, nil
+	var fts int
+	if err := db.QueryRow("SELECT count(*) FROM sqlite_master WHERE type='table' AND name='derived_memory_fts'").Scan(&fts); err != nil {
+		return fail(err)
+	}
+	return &Store{db: db, path: abs, readOnly: true, fts5: fts == 1}, nil
 }
 
 // OpenStore opens or creates a database at path. It rejects symlinked database
@@ -505,3 +510,6 @@ func migrateSchema(db *sql.DB, from int) error {
 	}
 	return tx.Commit()
 }
+
+// SetProjectBoundary binds the trusted delivery resolver to confirmed writes.
+func (s *Store) SetProjectBoundary(check func() error) { s.boundaryCheck = check }
