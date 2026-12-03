@@ -115,7 +115,7 @@ func (s *Service) PreviewResync(scope ResyncScope, root string) (ResyncPlan, err
 		if !alreadySelected {
 			plan.Options.TargetSelections[item.Identifier] = append(selected, item.Target)
 		}
-		plan.Options.TargetBindings = append(plan.Options.TargetBindings, TargetBinding{Target: item.Target, Skill: skill})
+		plan.Options.TargetBindings = append(plan.Options.TargetBindings, TargetBinding{Target: item.Target, Skill: skill, Context: item.TargetContext})
 	}
 	sort.Slice(plan.Skills, func(i, j int) bool {
 		if plan.Skills[i].Identifier != plan.Skills[j].Identifier {

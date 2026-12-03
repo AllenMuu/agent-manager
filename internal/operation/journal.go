@@ -63,12 +63,13 @@ type LinkDependencyHop struct {
 // Materialization records the Skill version and publication method for one
 // journal-owned activation destination.
 type Materialization struct {
-	Destination            string `json:"destination"`
-	Source                 string `json:"source"`
-	SourceVersion          string `json:"sourceVersion"`
-	Method                 string `json:"method"`
-	SourceFingerprint      string `json:"sourceFingerprint"`
-	DestinationFingerprint string `json:"destinationFingerprint"`
+	Destination            string         `json:"destination"`
+	Source                 string         `json:"source"`
+	SourceVersion          string         `json:"sourceVersion"`
+	Method                 string         `json:"method"`
+	SourceFingerprint      string         `json:"sourceFingerprint"`
+	DestinationFingerprint string         `json:"destinationFingerprint"`
+	TargetContext          *TargetContext `json:"targetContext,omitempty"`
 }
 
 // RecordMetadata describes the versioned resource envelope for a journal
@@ -271,6 +272,20 @@ func (j *Journal) RecordPlanWithEvidence(plan Plan, before, after []Snapshot, ma
 		if err != nil {
 			return fmt.Errorf("resolve materialization source: %w", err)
 		}
+		var matching *TargetContext
+		for _, context := range contexts {
+			if context.TargetPath == item.Destination {
+				if matching != nil {
+					return fmt.Errorf("ambiguous materialization target context")
+				}
+				copy := context
+				matching = &copy
+			}
+		}
+		if item.TargetContext != nil && (matching == nil || *item.TargetContext != *matching) {
+			return fmt.Errorf("materialization target context conflicts with plan")
+		}
+		item.TargetContext = matching
 		found := false
 		for _, snapshot := range after {
 			if snapshot.Path == item.Destination && snapshot.Exists {
@@ -394,6 +409,18 @@ func (j *Journal) RecordedMaterialization(path string) (Materialization, bool, e
 				digest, err := FingerprintPath(abs)
 				if err != nil || digest != item.DestinationFingerprint {
 					return Materialization{}, false, err
+				}
+				if item.TargetContext == nil {
+					for _, context := range entry.TargetContexts {
+						if context.TargetPath != abs {
+							continue
+						}
+						if item.TargetContext != nil {
+							return Materialization{}, false, fmt.Errorf("ambiguous materialization target context")
+						}
+						copy := context
+						item.TargetContext = &copy
+					}
 				}
 				return item, true, nil
 			}
@@ -1091,6 +1118,17 @@ func normalizedTargetContexts(input []TargetContext, before, after []Snapshot) (
 func validateMaterializations(entry Entry) error {
 	seen := make(map[string]bool, len(entry.Materializations))
 	for _, item := range entry.Materializations {
+		if item.TargetContext != nil {
+			found := false
+			for _, context := range entry.TargetContexts {
+				if context == *item.TargetContext && context.TargetPath == item.Destination {
+					found = true
+				}
+			}
+			if !found {
+				return fmt.Errorf("operation journal materialization target context conflicts with entry")
+			}
+		}
 		if item.Method != "copy" && item.Method != "symlink" {
 			return fmt.Errorf("operation journal contains unsupported Skill materialization method %q", item.Method)
 		}

@@ -68,8 +68,9 @@ type Options struct {
 
 // TargetBinding binds one selected target entry to an exact Skill version.
 type TargetBinding struct {
-	Target adapter.Target
-	Skill  catalog.Skill
+	Target  adapter.Target
+	Skill   catalog.Skill
+	Context *operation.TargetContext `json:"context,omitempty"`
 }
 
 func optionsOf(opts []Options) Options {
@@ -91,12 +92,13 @@ const (
 
 // Item is an entry in a project skill inventory.
 type Item struct {
-	Target          adapter.Target `json:"target"`
-	Identifier      string         `json:"identifier"`
-	Path            string         `json:"path"`
-	SourcePath      string         `json:"sourcePath,omitempty"`
-	Materialization string         `json:"materialization,omitempty"`
-	Status          Status         `json:"status"`
+	Target          adapter.Target           `json:"target"`
+	Identifier      string                   `json:"identifier"`
+	Path            string                   `json:"path"`
+	SourcePath      string                   `json:"sourcePath,omitempty"`
+	Materialization string                   `json:"materialization,omitempty"`
+	Status          Status                   `json:"status"`
+	TargetContext   *operation.TargetContext `json:"targetContext,omitempty"`
 }
 
 // ConfirmFunc displays a plan and returns whether the user confirmed it.
@@ -569,6 +571,13 @@ func (s *Service) buildAddManyPreview(project string, skills []catalog.Skill, ta
 			return preview, err
 		}
 		path := placement.Destination
+		if binding.Context != nil {
+			context := *binding.Context
+			if !matchesResolvedContext(context, target, project, path, global) {
+				return preview, ErrUnsafePath
+			}
+			preview.plan.TargetContexts = append(preview.plan.TargetContexts, context)
+		}
 		if seen[path] {
 			return preview, ErrUnsafePath
 		}
@@ -623,6 +632,33 @@ func (s *Service) buildAddManyPreview(project string, skills []catalog.Skill, ta
 		}
 	}
 	return preview, nil
+}
+
+func matchesResolvedContext(context operation.TargetContext, target adapter.Target, root, path string, global bool) bool {
+	scope := "project"
+	if global {
+		scope = "global"
+	}
+	entry, err := filepath.Rel(root, filepath.Dir(path))
+	return err == nil && context.Agent == string(target) && context.Scope == scope && context.TargetRoot == root && context.TargetPath == path && context.Profile == "" && (context.Entry == "" || context.Entry == filepath.ToSlash(entry))
+}
+
+func (s *Service) attachItemContext(item *Item, root string, global bool) error {
+	if s.Journal == nil {
+		return nil
+	}
+	materialization, ok, err := s.Journal.RecordedMaterialization(item.Path)
+	if err != nil {
+		return err
+	}
+	if !ok || materialization.TargetContext == nil {
+		return nil
+	}
+	if !matchesResolvedContext(*materialization.TargetContext, item.Target, root, item.Path, global) {
+		return ErrUnsafePath
+	}
+	item.TargetContext = materialization.TargetContext
+	return nil
 }
 
 func withMaterializationPlan(plan resource.SkillLifecyclePlan, mode adapter.MaterializationMode) resource.SkillLifecyclePlan {
@@ -758,6 +794,9 @@ func (s *Service) List(project string) ([]Item, error) {
 					item.Status = status
 				}
 			}
+			if err := s.attachItemContext(&item, project, false); err != nil {
+				return nil, err
+			}
 			items = append(items, item)
 		}
 	}
@@ -838,6 +877,9 @@ func (s *Service) ListGlobal(home string) ([]Item, error) {
 					item.Materialization = "copy"
 					item.Status = status
 				}
+			}
+			if err := s.attachItemContext(&item, home, true); err != nil {
+				return nil, err
 			}
 			items = append(items, item)
 		}
@@ -946,6 +988,9 @@ func (s *Service) removeInScope(root string, target adapter.Target, identifier s
 		return plan, ErrNotConfirmed
 	}
 	return plan, s.mutate(plan, []string{placement.Destination}, func() error {
+		if err := s.validateRemovalContext(plan, target, root, placement.Destination, global); err != nil {
+			return err
+		}
 		if err := validateLifecyclePlacement(target, root, placement.Destination, identifier, global); err != nil {
 			return err
 		}
@@ -961,6 +1006,9 @@ func (s *Service) removeInScope(root string, target adapter.Target, identifier s
 		}
 		return nil
 	}, func() error {
+		if err := s.validateRemovalContext(plan, target, root, placement.Destination, global); err != nil {
+			return err
+		}
 		if err := validateLifecyclePlacement(target, root, placement.Destination, identifier, global); err != nil {
 			return err
 		}
@@ -1033,7 +1081,28 @@ func (s *Service) buildRemovePreviewInScope(project string, target adapter.Targe
 		return plan, project, placement, request, resource.SkillLifecyclePlan{}, err
 	}
 	appendSkillPlan(&plan, planned, "")
+	item := Item{Target: target, Path: placement.Destination}
+	if err := s.attachItemContext(&item, project, global); err != nil {
+		return plan, project, placement, request, planned, err
+	}
+	if item.TargetContext != nil {
+		plan.TargetContexts = append(plan.TargetContexts, *item.TargetContext)
+	}
 	return plan, project, placement, request, planned, nil
+}
+
+func (s *Service) validateRemovalContext(plan operation.Plan, target adapter.Target, root, path string, global bool) error {
+	item := Item{Target: target, Path: path}
+	if err := s.attachItemContext(&item, root, global); err != nil {
+		return err
+	}
+	if len(plan.TargetContexts) == 0 && item.TargetContext == nil {
+		return nil
+	}
+	if len(plan.TargetContexts) != 1 || item.TargetContext == nil || plan.TargetContexts[0] != *item.TargetContext {
+		return ErrUnsafePath
+	}
+	return nil
 }
 
 // Adopt moves an eligible unmanaged project directory into the library and links it back.
