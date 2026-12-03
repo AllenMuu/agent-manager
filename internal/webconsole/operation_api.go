@@ -13,6 +13,7 @@ import (
 
 	"github.com/AllenMuu/skill-manager/internal/adapter"
 	"github.com/AllenMuu/skill-manager/internal/catalog"
+	"github.com/AllenMuu/skill-manager/internal/diagnostic"
 	"github.com/AllenMuu/skill-manager/internal/lifecycle"
 	"github.com/AllenMuu/skill-manager/internal/operation"
 )
@@ -42,6 +43,7 @@ type storedPlan struct {
 	activation           *activationRequest
 	removal              *removalRequest
 	doctorRepair         *diagnosticRepairRequest
+	cleanup              *diagnostic.CleanupPlan
 	state                storedPlanState
 }
 
@@ -81,6 +83,10 @@ func (s *Server) handleOperationAPI(w http.ResponseWriter, r *http.Request) bool
 		return false
 	}
 	parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
+	if r.URL.Path == "/api/v1/plans/doctor-cleanup" {
+		s.createOperationPlan(w, r, doctorCleanupPlan, "")
+		return true
+	}
 	if len(parts) == 6 && parts[0] == "api" && parts[1] == "v1" && parts[2] == "projects" && parts[4] == "plans" {
 		if !s.requireProjectID(w, parts[3]) {
 			return true
@@ -116,7 +122,10 @@ func (s *Server) requireProjectID(w http.ResponseWriter, id string) bool {
 
 func (s *Server) createOperationPlan(w http.ResponseWriter, r *http.Request, kind, projectID string) {
 	project := s.currentProject()
-	if project == nil || project.ID != projectID {
+	if projectID == "" && kind == doctorCleanupPlan {
+		project = nil
+	}
+	if (project == nil || project.ID != projectID) && !(projectID == "" && kind == doctorCleanupPlan) {
 		writeAPIError(w, http.StatusNotFound, "project_not_found", "The project is not registered in this console session.")
 		return
 	}
@@ -179,6 +188,30 @@ func (s *Server) createOperationPlan(w http.ResponseWriter, r *http.Request, kin
 		stored.snapshotFingerprints = cloneFingerprints(snapshotFingerprints)
 		s.savePlan(stored)
 		writeJSON(w, http.StatusCreated, operationPlanEnvelope{Plan: makePlanView(stored, preview)})
+	case doctorCleanupPlan:
+		var request diagnosticRepairRequest
+		if !decodeJSONBody(w, r, &request) {
+			return
+		}
+		if project == nil && request.Scope != diagnostic.GlobalScope {
+			writePlanError(w, operation.ErrUnsafePath)
+			return
+		}
+		cleanup, err := s.previewDoctorCleanup(project, request)
+		if err != nil {
+			writePlanError(w, err)
+			return
+		}
+		stored, err := s.newStoredPlan(projectID, kind, cleanup.Fingerprint)
+		if err != nil {
+			writeAPIError(w, http.StatusInternalServerError, "plan_creation_failed", "A secure operation plan could not be created.")
+			return
+		}
+		stored.cleanup = &cleanup
+		stored.cleanup.ExpiresAt = stored.expiresAt
+		stored.doctorRepair = &request
+		s.savePlan(stored)
+		writeJSON(w, http.StatusCreated, operationPlanEnvelope{Plan: makePlanView(stored, cleanup.Plan)})
 	case doctorReconcilePlan, doctorGitignorePlan:
 		var request diagnosticRepairRequest
 		if !decodeJSONBody(w, r, &request) {
@@ -436,7 +469,11 @@ func (s *Server) executeOperationPlan(w http.ResponseWriter, r *http.Request, id
 	}
 
 	project := s.currentProject()
-	if project == nil || project.ID != plan.projectID || project.validate() != nil {
+	globalCleanup := plan.kind == doctorCleanupPlan && plan.projectID == "" && plan.cleanup != nil && plan.cleanup.Scope == diagnostic.GlobalScope
+	if globalCleanup {
+		project = nil
+	}
+	if !globalCleanup && (project == nil || project.ID != plan.projectID || project.validate() != nil) {
 		s.finishPlan(plan, storedPlanStale)
 		writeAPIError(w, http.StatusConflict, "stale_plan", "The registered project changed; create a fresh preview.")
 		return
@@ -471,6 +508,14 @@ func (s *Server) executeOperationPlan(w http.ResponseWriter, r *http.Request, id
 		preview, currentFingerprint, err = s.previewRemoval(project, *plan.removal)
 	case "undo":
 		preview, currentFingerprint, _, err = s.previewUndo(project)
+	case doctorCleanupPlan:
+		if plan.doctorRepair == nil || plan.cleanup == nil {
+			err = operation.ErrUnexpectedState
+			break
+		}
+		var current diagnostic.CleanupPlan
+		current, err = s.previewDoctorCleanup(project, *plan.doctorRepair)
+		preview, currentFingerprint = current.Plan, current.Fingerprint
 	case doctorReconcilePlan, doctorGitignorePlan:
 		if plan.doctorRepair == nil {
 			err = errors.New("Doctor repair plan has no selected finding")
@@ -554,13 +599,15 @@ func (s *Server) executeOperationPlan(w http.ResponseWriter, r *http.Request, id
 		service := s.lifecycleService(journal, func(operation.Plan) bool { return true })
 		service.OperationLockHeld = true
 		err = service.UndoWithFingerprints(cloneFingerprints(plan.snapshotFingerprints))
+	case doctorCleanupPlan:
+		err = s.executeDoctorCleanup(project, plan)
 	case doctorReconcilePlan, doctorGitignorePlan:
 		err = s.executeDoctorRepair(project, plan)
 	}
 	if err != nil {
 		s.finishPlan(plan, storedPlanCompleted)
 		if errors.Is(err, operation.ErrJournalCommitted) {
-			writeAPIError(w, http.StatusInternalServerError, "journal_committed", "The operation was applied and its journal record was published, but journal-directory sync failed. Current project state was not rolled back. Refresh before creating another plan.")
+			writeAPIError(w, http.StatusInternalServerError, "journal_committed", "The operation was applied and its journal record was published, but journal-directory sync failed. Current filesystem state was not rolled back. Refresh before creating another plan.")
 			return
 		}
 		if errors.Is(err, operation.ErrUnexpectedState) || errors.Is(err, lifecycle.ErrConflict) || errors.Is(err, lifecycle.ErrUnsafePath) {

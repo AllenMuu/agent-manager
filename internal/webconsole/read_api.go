@@ -69,13 +69,19 @@ type evidenceDTO struct {
 }
 
 type findingDTO struct {
-	Path         string         `json:"path"`
-	Message      string         `json:"message"`
-	Code         string         `json:"code,omitempty"`
-	MessageRef   *messageRefDTO `json:"messageRef,omitempty"`
-	RepairAction string         `json:"repairAction,omitempty"`
-	Guidance     string         `json:"guidance,omitempty"`
-	GuidanceRef  *messageRefDTO `json:"guidanceRef,omitempty"`
+	Scope            diagnostic.Scope `json:"scope,omitempty"`
+	Target           string           `json:"target,omitempty"`
+	Management       string           `json:"management,omitempty"`
+	Source           string           `json:"source,omitempty"`
+	Baseline         string           `json:"baseline,omitempty"`
+	CleanupAvailable bool             `json:"cleanupAvailable,omitempty"`
+	Path             string           `json:"path"`
+	Message          string           `json:"message"`
+	Code             string           `json:"code,omitempty"`
+	MessageRef       *messageRefDTO   `json:"messageRef,omitempty"`
+	RepairAction     string           `json:"repairAction,omitempty"`
+	Guidance         string           `json:"guidance,omitempty"`
+	GuidanceRef      *messageRefDTO   `json:"guidanceRef,omitempty"`
 }
 
 type recommendationsDTO struct {
@@ -145,6 +151,10 @@ func (s *Server) handleReadAPI(w http.ResponseWriter, r *http.Request) bool {
 		return false
 	}
 	parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
+	if r.URL.Path == "/api/v1/diagnostics" {
+		s.handleDiagnostics(w, nil)
+		return true
+	}
 	if len(parts) == 3 && parts[0] == "api" && parts[1] == "v1" && parts[2] == "system" {
 		project := s.currentProject()
 		if project != nil {
@@ -269,31 +279,49 @@ func (s *Server) handleResources(w http.ResponseWriter, project *registeredProje
 }
 
 func (s *Server) handleDiagnostics(w http.ResponseWriter, project *registeredProject) {
-	journal, err := s.journalForProject(project)
-	if err != nil {
-		writeAPIError(w, http.StatusConflict, "unsafe_journal_path", "The project operation journal path is not a safe local directory.")
-		return
-	}
-	findings, err := diagnostic.Scan(s.libraryPath, project.Path, journal)
-	if err != nil {
-		if errors.Is(err, lifecycle.ErrUnsafePath) {
-			writeAPIError(w, http.StatusConflict, "unsafe_journal_entry", "The project operation journal contains paths outside its registered safety boundary.")
+	var findings []diagnostic.Finding
+	var journal *operation.Journal
+	var err error
+	if project != nil {
+		journal, err = s.journalForProject(project)
+		if err != nil {
+			writeAPIError(w, http.StatusConflict, "unsafe_journal_path", "The project operation journal path is not a safe local directory.")
 			return
 		}
-		writeAPIError(w, http.StatusInternalServerError, "diagnostics_failed", "Doctor diagnostics could not be completed.")
+		findings, err = diagnostic.Scan(s.libraryPath, project.Path, journal)
+		if err != nil {
+			if errors.Is(err, lifecycle.ErrUnsafePath) {
+				writeAPIError(w, http.StatusConflict, "unsafe_journal_entry", "The project operation journal contains paths outside its registered safety boundary.")
+				return
+			}
+			writeAPIError(w, http.StatusInternalServerError, "diagnostics_failed", "Doctor diagnostics could not be completed.")
+			return
+		}
+	}
+	_, globalJournal, globalErr := s.newLifecycleService(lifecycle.ResyncGlobal, project)
+	if globalErr != nil {
+		writeAPIError(w, http.StatusConflict, "unsafe_journal_path", "The global journal is unsafe.")
 		return
 	}
+	globalFindings, globalErr := diagnostic.ScanScope(s.libraryPath, s.homeDir, diagnostic.GlobalScope, globalJournal)
+	if globalErr != nil {
+		writeAPIError(w, http.StatusInternalServerError, "diagnostics_failed", "Global Doctor diagnostics could not be completed.")
+		return
+	}
+	findings = append(findings, globalFindings...)
 	result := make([]findingDTO, 0, len(findings))
 	for _, finding := range findings {
 		advice := s.doctorFindingPresentation(project, journal, finding)
 		result = append(result, findingDTO{
-			Path:         finding.Path,
-			Message:      finding.Message,
-			Code:         finding.Code,
-			MessageRef:   messageRef(finding.Code, finding.Args),
-			RepairAction: advice.RepairAction,
-			Guidance:     advice.Guidance,
-			GuidanceRef:  advice.GuidanceRef,
+			Scope: finding.Scope, Target: finding.Target, Management: finding.Management, Source: finding.Source, Baseline: finding.Baseline,
+			CleanupAvailable: s.cleanupAvailable(project, finding),
+			Path:             finding.Path,
+			Message:          finding.Message,
+			Code:             finding.Code,
+			MessageRef:       messageRef(finding.Code, finding.Args),
+			RepairAction:     advice.RepairAction,
+			Guidance:         advice.Guidance,
+			GuidanceRef:      advice.GuidanceRef,
 		})
 	}
 	writeJSON(w, http.StatusOK, struct {

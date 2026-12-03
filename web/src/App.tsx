@@ -343,10 +343,10 @@ export function App() {
   }
 
   const loadDiagnostics = async () => {
-    if (!token || !projectBase) return
+    if (!token) return
     setFindings((current) => ({ ...current, loading: true, error: null }))
     try {
-      const result = await get<{ findings: Finding[] }>(token, `${projectBase}/diagnostics`)
+      const result = await get<{ findings: Finding[] }>(token, projectBase ? `${projectBase}/diagnostics` : '/api/v1/diagnostics')
       setFindings({ data: result.findings, loading: false, error: null })
     } catch (error) {
       setFindings({ data: null, loading: false, error })
@@ -441,11 +441,11 @@ export function App() {
     )
   }
 
-  const createDiagnosticRepairPlan = async (finding: Finding) => {
-    if (!token || !project || !finding.repairAction) return
-    const route = finding.repairAction === 'reconcile' ? 'doctor-reconcile' : 'doctor-gitignore'
+  const createDiagnosticRepairPlan = async (finding: Finding, cleanup = false) => {
+    if (!token || (!project && finding.scope !== 'global') || (!cleanup && !finding.repairAction)) return
+    const route = cleanup ? 'doctor-cleanup' : finding.repairAction === 'reconcile' ? 'doctor-reconcile' : 'doctor-gitignore'
     await runRequest(
-      () => post<PlanEnvelope>(token, `${projectBase}/plans/${route}`, { path: finding.path }),
+      () => post<PlanEnvelope>(token, projectBase ? `${projectBase}/plans/${route}` : `/api/v1/plans/${route}`, cleanup ? { path: finding.path, scope: finding.scope ?? 'project' } : { path: finding.path }),
       (result) => { setPendingPlan(result.plan); invalidateBatchPreview() },
     )
   }
@@ -547,7 +547,7 @@ export function App() {
         <button type="button" aria-label={t('Dismiss message')} onClick={() => setToast(null)}>×</button>
       </div>}
 
-      {!project ? (view === 'sync'
+      {!project && view !== 'diagnostics' ? (view === 'sync'
         ? <StorageSyncPage token={token} hasProject={false} />
         : <ProjectRegistration path={projectPath} setPath={setProjectPath} onSubmit={registerProject} busy={busy} />) : <>
         {pendingPlan && <PlanReview plan={pendingPlan} busy={busy} onExecute={() => void executePlan()} onCancel={() => void cancelPlan()} />}
@@ -574,7 +574,7 @@ export function App() {
           sourceInventoryDiagnostics={sourceInventoryDiagnostics}
           mutationBlocked={mutationBlocked || !!pendingPlan}
           inputsLocked={busy || sourceInventoryBlocked}
-          onRetryRecommendations={() => void loadRecommendations(project.id)}
+          onRetryRecommendations={() => { if (project) void loadRecommendations(project.id) }}
           onRetrySourceInventory={() => void loadSkillSources()}
           onToggleSkill={(identifier) => {
             if (existingSkillIDs.has(identifier)) return
@@ -604,6 +604,7 @@ export function App() {
           scanDiagnostics={workspace.data?.recommendations.diagnostics ?? []}
           onRefresh={() => { void loadDiagnostics(); if (project) void loadWorkspace(project.id) }}
           onRepair={(finding) => void createDiagnosticRepairPlan(finding)}
+          onCleanup={(finding) => void createDiagnosticRepairPlan(finding, true)}
           busy={busy}
         />}
         {view === 'operations' && <OperationsPage page={latest} onUndo={() => void createUndoPlan()} busy={busy} />}
@@ -1466,11 +1467,12 @@ function SubAgentsPage({ page }: { page: PageState<{ definitions: SubAgent[]; di
   </div>
 }
 
-function DiagnosticsPage({ page, scanDiagnostics, onRefresh, onRepair, busy }: {
+function DiagnosticsPage({ page, scanDiagnostics, onRefresh, onRepair, onCleanup, busy }: {
   page: PageState<Finding[]>
   scanDiagnostics: Finding[]
   onRefresh: () => void
   onRepair: (finding: Finding) => void
+  onCleanup: (finding: Finding) => void
   busy: boolean
 }) {
   const { t, message } = useLanguage()
@@ -1481,8 +1483,16 @@ function DiagnosticsPage({ page, scanDiagnostics, onRefresh, onRepair, busy }: {
       {page.loading ? <LoadingState label={t('Scanning configured resources…')} /> : page.error ? <ErrorState error={page.error} /> : page.data?.length ? page.data.map((finding, index) => <div className={styles.findingRow} key={`${finding.path}-${index}`}>
         <span className={styles.findingIndex}>{String(index + 1).padStart(2, '0')}</span>
         <div>
-          <div className={styles.findingHeading}><strong>{message(finding.messageRef, finding.message)}</strong><span className={`${styles.pill} ${finding.repairAction ? styles.pillReady : styles.pillQuiet}`}>{t(finding.repairAction ? 'Repair available' : 'Manual review')}</span></div>
+          <div className={styles.findingHeading}><strong>{message(finding.messageRef, finding.message)}</strong><span className={`${styles.pill} ${(finding.repairAction || finding.cleanupAvailable) ? styles.pillReady : styles.pillQuiet}`}>{t((finding.repairAction || finding.cleanupAvailable) ? 'Repair available' : 'Manual review')}</span></div>
           <code>{finding.path}</code>
+          <div className={styles.metadataRow}>
+            {finding.scope && <span>{t(finding.scope === 'global' ? 'Global' : 'Project')}</span>}
+            {finding.target && <span>{finding.target}</span>}
+            {finding.management && <span>{t(finding.management)}</span>}
+          </div>
+          {finding.source && <p>{t('Recorded source')} · <code>{finding.source}</code></p>}
+          {finding.baseline && <p>{t('Recorded baseline')} · <code>{finding.baseline}</code></p>}
+          {finding.cleanupAvailable && <button className={styles.textButton} type="button" disabled={busy} onClick={() => onCleanup(finding)}>{t('Preview removal')}</button>}
           {(finding.guidanceRef || finding.guidance) && <p>{message(finding.guidanceRef, finding.guidance ?? '')}</p>}
           {finding.repairAction === 'reconcile' && <button className={styles.textButton} type="button" disabled={busy} onClick={() => onRepair(finding)}>{t('Preview reconciliation')}</button>}
           {finding.repairAction === 'add_gitignore' && <button className={styles.textButton} type="button" disabled={busy} onClick={() => onRepair(finding)}>{t('Add ignore rule')}</button>}

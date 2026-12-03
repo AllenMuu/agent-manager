@@ -5,10 +5,12 @@ import (
 	"fmt"
 
 	"github.com/AllenMuu/skill-manager/internal/diagnostic"
+	"github.com/AllenMuu/skill-manager/internal/lifecycle"
 	"github.com/AllenMuu/skill-manager/internal/operation"
 )
 
 const (
+	doctorCleanupPlan   = "doctor-cleanup"
 	doctorReconcilePlan = "doctor-reconcile"
 	doctorGitignorePlan = "doctor-gitignore"
 
@@ -17,7 +19,8 @@ const (
 )
 
 type diagnosticRepairRequest struct {
-	Path string `json:"path"`
+	Path  string           `json:"path"`
+	Scope diagnostic.Scope `json:"scope,omitempty"`
 }
 
 type doctorFindingAdvice struct {
@@ -30,9 +33,19 @@ func (s *Server) doctorFindingPresentation(project *registeredProject, journal *
 	switch finding.Code {
 	case "doctor.invalid_catalog_entry":
 		return doctorFindingAdvice{Guidance: "Repair the invalid Skill entry in the configured library, then run the scan again.", GuidanceRef: messageRef("doctor.guidance.invalid_catalog_entry", nil)}
+	case "doctor.managed_copy":
+		return doctorFindingAdvice{Guidance: "This copy matches its journal baseline. Removal is optional and requires a separate exact-path preview. Global removal uses CLI undo --global; Project removal uses Operations or CLI undo --project.", GuidanceRef: messageRef("doctor.guidance.managed_copy", nil)}
+	case "doctor.missing_managed_target", "doctor.changed_managed_copy", "doctor.replaced_managed_copy":
+		return doctorFindingAdvice{Guidance: "Historical evidence does not prove current ownership. Preserve current content, inspect the recorded source and journal, then rescan; automatic cleanup is unavailable.", GuidanceRef: messageRef("doctor.guidance.copy_unknown", nil)}
 	case "doctor.unmanaged_resource":
+		if finding.Management == "unknown" {
+			return doctorFindingAdvice{Guidance: "No trusted copy baseline is available. Ownership is unknown; preserve this directory for manual review.", GuidanceRef: messageRef("doctor.guidance.unknown_baseline", nil)}
+		}
 		return doctorFindingAdvice{Guidance: "This resource is not managed by Agent Manager and was left unchanged. Review it before adopting or removing it.", GuidanceRef: messageRef("doctor.guidance.unmanaged_resource", nil)}
 	case "doctor.orphaned_managed_link":
+		if finding.Scope == diagnostic.GlobalScope {
+			return doctorFindingAdvice{Guidance: "The Global link target is missing. Review exact-path removal below; Restore through CLI undo --global; Web Resync Undo applies only to Resync.", GuidanceRef: messageRef("doctor.guidance.global_orphan", nil)}
+		}
 		if _, _, err := s.previewDiagnosticRepairForFinding(project, journal, doctorReconcilePlan, finding); err == nil {
 			return doctorFindingAdvice{RepairAction: doctorRepairReconcile}
 		}
@@ -60,6 +73,9 @@ func (s *Server) doctorFindingPresentation(project *registeredProject, journal *
 }
 
 func (s *Server) previewDiagnosticRepair(project *registeredProject, kind string, request diagnosticRepairRequest) (operation.Plan, string, error) {
+	if request.Scope != "" && request.Scope != diagnostic.ProjectScope {
+		return operation.Plan{}, "", operation.ErrUnsafePath
+	}
 	if request.Path == "" {
 		return operation.Plan{}, "", errors.New("a selected Doctor finding path is required")
 	}
@@ -189,4 +205,59 @@ func repairFindingCode(kind string) string {
 	default:
 		return ""
 	}
+}
+
+func (s *Server) doctorCleanupContext(project *registeredProject, scope diagnostic.Scope) (string, *operation.Journal, *operation.BatchStore, error) {
+	selected := lifecycle.ResyncProject
+	root := ""
+	if project != nil {
+		root = project.Path
+	}
+	if scope == diagnostic.GlobalScope {
+		selected = lifecycle.ResyncGlobal
+		root = s.homeDir
+	} else if scope != "" && scope != diagnostic.ProjectScope {
+		return "", nil, nil, operation.ErrUnsafePath
+	}
+	service, journal, err := s.newLifecycleService(selected, project)
+	if err != nil {
+		return "", nil, nil, err
+	}
+	return root, journal, service.BatchStore, nil
+}
+
+func (s *Server) previewDoctorCleanup(project *registeredProject, request diagnosticRepairRequest) (diagnostic.CleanupPlan, error) {
+	scope := request.Scope
+	if scope == "" {
+		scope = diagnostic.ProjectScope
+	}
+	root, journal, _, err := s.doctorCleanupContext(project, scope)
+	if err != nil {
+		return diagnostic.CleanupPlan{}, err
+	}
+	return diagnostic.PreviewCleanup(s.libraryPath, root, scope, journal, request.Path)
+}
+
+func (s *Server) cleanupAvailable(project *registeredProject, finding diagnostic.Finding) bool {
+	if finding.Management != "managed" {
+		return false
+	}
+	_, err := s.previewDoctorCleanup(project, diagnosticRepairRequest{Path: finding.Path, Scope: finding.Scope})
+	return err == nil
+}
+
+func (s *Server) executeDoctorCleanup(project *registeredProject, stored *storedPlan) error {
+	if stored.cleanup == nil || stored.doctorRepair == nil {
+		return operation.ErrUnexpectedState
+	}
+	scope := stored.doctorRepair.Scope
+	if scope == "" {
+		scope = diagnostic.ProjectScope
+	}
+	root, journal, batches, err := s.doctorCleanupContext(project, scope)
+	if err != nil {
+		return err
+	}
+	_, err = diagnostic.ApplyCleanup(s.libraryPath, root, scope, journal, *stored.cleanup, true, batches)
+	return err
 }

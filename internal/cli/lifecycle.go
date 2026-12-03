@@ -400,43 +400,83 @@ func newForkCommand(options *rootOptions) *cobra.Command {
 	return cmd
 }
 func newDoctorCommand(options *rootOptions) *cobra.Command {
-	var project string
-	var updateGitignore, yes bool
-	cmd := &cobra.Command{Use: "doctor", Short: "Diagnose catalog and project activation", RunE: func(cmd *cobra.Command, _ []string) error {
+	var project, cleanup string
+	var updateGitignore, yes, global, asJSON bool
+	cmd := &cobra.Command{Use: "doctor", Short: "Diagnose catalog and scoped Skill activation", RunE: func(cmd *cobra.Command, _ []string) error {
+		if global && cmd.Flags().Changed("project") {
+			return fmt.Errorf("--global cannot be combined with --project")
+		}
+		if global && updateGitignore {
+			return fmt.Errorf("--update-gitignore requires project scope")
+		}
+		if cleanup != "" && (asJSON || updateGitignore) {
+			return fmt.Errorf("--cleanup cannot be combined with --json or --update-gitignore")
+		}
+		scope := diagnostic.ProjectScope
+		if global {
+			var err error
+			project, err = os.UserHomeDir()
+			if err != nil {
+				return err
+			}
+			scope = diagnostic.GlobalScope
+		}
 		lib, err := library(options)
 		if err != nil {
 			return err
 		}
-		findings, err := diagnostic.Scan(lib, project)
+		j := journal(project)
+		if global {
+			j = operation.GlobalJournal(project)
+		}
+		if cleanup != "" {
+			preview, err := diagnostic.PreviewCleanup(lib, project, scope, j, cleanup)
+			if err != nil {
+				return err
+			}
+			var outputErr error
+			confirmed := confirmer(cmd, &yes, &outputErr)(preview.Plan)
+			if outputErr != nil {
+				return outputErr
+			}
+			service := newLifecycleService(lib, j, nil)
+			_, err = diagnostic.ApplyCleanup(lib, project, scope, j, preview, confirmed, service.BatchStore)
+			return err
+		}
+		findings, err := diagnostic.ScanScope(lib, project, scope, j)
 		if err != nil {
 			return err
 		}
+		if asJSON {
+			return json.NewEncoder(cmd.OutOrStdout()).Encode(findings)
+		}
 		for _, f := range findings {
-			if _, err := fmt.Fprintf(cmd.OutOrStdout(), "%s: %s\n", f.Path, f.Message); err != nil {
+			if _, err := fmt.Fprintf(cmd.OutOrStdout(), "%s [%s %s]: %s\n", f.Path, scope, f.Management, f.Message); err != nil {
 				return err
 			}
 		}
 		if updateGitignore {
 			var paths []string
 			for _, f := range findings {
-				if strings.Contains(f.Message, "managed absolute link is ") && !strings.Contains(f.Message, " is ignored;") {
+				if f.Code == "doctor.git_managed_link_status" && f.Args["status"] == "would be tracked" {
 					paths = append(paths, f.Path)
 				}
 			}
 			if len(paths) > 0 {
 				var previewErr error
-				_, err = diagnostic.AddGitignore(project, paths, confirmer(cmd, &yes, &previewErr), journal(project))
+				_, err = diagnostic.AddGitignore(project, paths, confirmer(cmd, &yes, &previewErr), j)
 				if previewErr != nil {
 					return previewErr
 				}
-				if err != nil {
-					return err
-				}
+				return err
 			}
 		}
 		return nil
 	}}
 	projectFlag(cmd, &project)
+	cmd.Flags().BoolVar(&global, "global", false, "diagnose Global Skill activations")
+	cmd.Flags().BoolVar(&asJSON, "json", false, "write diagnostic evidence as JSON")
+	cmd.Flags().StringVar(&cleanup, "cleanup", "", "preview one exact managed target for guarded removal")
 	cmd.Flags().BoolVar(&updateGitignore, "update-gitignore", false, "add exact managed links to .gitignore after confirmation")
 	cmd.Flags().BoolVar(&yes, "yes", false, "confirm the displayed plan")
 	return cmd

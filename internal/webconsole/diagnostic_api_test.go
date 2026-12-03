@@ -61,6 +61,7 @@ func TestDoctorEndpointExposesFindingCodesRepairActionsAndManualGuidance(t *test
 	var envelope struct {
 		Findings []struct {
 			Path         string `json:"path"`
+			Management   string `json:"management"`
 			Code         string `json:"code"`
 			RepairAction string `json:"repairAction"`
 			Guidance     string `json:"guidance"`
@@ -83,7 +84,7 @@ func TestDoctorEndpointExposesFindingCodesRepairActionsAndManualGuidance(t *test
 		case "doctor.invalid_catalog_entry":
 			invalidFound = finding.Guidance != "" && finding.GuidanceRef != nil && finding.GuidanceRef.Key == "doctor.guidance.invalid_catalog_entry"
 		case "doctor.unmanaged_resource":
-			unmanagedFound = finding.Path == unmanagedPath && finding.RepairAction == "" && finding.GuidanceRef != nil && finding.GuidanceRef.Key == "doctor.guidance.unmanaged_resource"
+			unmanagedFound = finding.Path == unmanagedPath && finding.RepairAction == "" && finding.GuidanceRef != nil && finding.GuidanceRef.Key == "doctor.guidance.unknown_baseline" && finding.Management == "unknown"
 		case "doctor.unsupported_skill_location":
 			unsupportedFound = finding.Path == filepath.Dir(unsupportedRoot) && finding.RepairAction == "" && finding.GuidanceRef != nil && finding.GuidanceRef.Key == "doctor.guidance.unsupported_skill_location"
 		}
