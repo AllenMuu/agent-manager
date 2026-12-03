@@ -20,10 +20,15 @@ import (
 // Finding is one non-mutating diagnostic result. Code is a stable,
 // language-neutral identifier for presentation clients.
 type Finding struct {
-	Path    string
-	Message string
-	Code    string
-	Args    map[string]string
+	Path       string            `json:"path"`
+	Message    string            `json:"message"`
+	Code       string            `json:"code"`
+	Args       map[string]string `json:"args,omitempty"`
+	Scope      Scope             `json:"scope,omitempty"`
+	Target     string            `json:"target,omitempty"`
+	Management string            `json:"management,omitempty"`
+	Source     string            `json:"source,omitempty"`
+	Baseline   string            `json:"baseline,omitempty"`
 }
 
 // BeforeReconcilePublish is an optional fault-injection seam.
@@ -49,53 +54,14 @@ func Scan(library, project string, journals ...*operation.Journal) ([]Finding, e
 	if len(journals) > 0 && journals[0] != nil {
 		journal = journals[0]
 	}
-	var managedPaths []string
 	for _, d := range invalid {
 		findings = append(findings, Finding{Path: d.Path, Message: "invalid catalog entry: " + d.Message, Code: "doctor.invalid_catalog_entry", Args: map[string]string{"detail": d.Message}})
 	}
-	for _, a := range adapter.Supported() {
-		inspections, err := a.Inspect(adapter.InspectionRequest{Project: project, Kind: resource.Skill})
-		if err != nil {
-			return nil, err
-		}
-		for _, inspection := range inspections {
-			path := inspection.Path
-			info, err := os.Lstat(path)
-			if err != nil {
-				return nil, err
-			}
-			if info.Mode()&os.ModeSymlink == 0 {
-				findings = append(findings, Finding{Path: path, Message: "unmanaged resource", Code: "doctor.unmanaged_resource"})
-				continue
-			}
-			target, err := os.Readlink(path)
-			if err != nil {
-				return nil, err
-			}
-			managedByLibrary, err := skillHandler.ManagesSource(library, inspection.Identifier, target)
-			if err != nil {
-				return nil, err
-			}
-			if _, err := os.Stat(target); os.IsNotExist(err) {
-				recorded, owned, recordErr := journal.RecordedLinkTarget(path)
-				if recordErr != nil {
-					return nil, recordErr
-				}
-				if managedByLibrary || (owned && recorded == target) {
-					findings = append(findings, Finding{Path: path, Message: "orphaned managed link: " + target, Code: "doctor.orphaned_managed_link", Args: map[string]string{"target": target}})
-				} else {
-					findings = append(findings, Finding{Path: path, Message: "ambiguous dangling link: refusing automatic reconciliation", Code: "doctor.ambiguous_dangling_link"})
-				}
-			} else if err != nil {
-				return nil, fmt.Errorf("inspect link target %s: %w", target, err)
-			} else if !managedByLibrary {
-				findings = append(findings, Finding{Path: path, Message: "unmanaged resource", Code: "doctor.unmanaged_resource"})
-			}
-			if managedByLibrary {
-				managedPaths = append(managedPaths, path)
-			}
-		}
+	activationFindings, managedPaths, err := scanActivations(library, project, ProjectScope, journal)
+	if err != nil {
+		return nil, err
 	}
+	findings = append(findings, activationFindings...)
 	unsupportedRoots, err := adapter.UnsupportedAgentRoots(project)
 	if err != nil {
 		return nil, err

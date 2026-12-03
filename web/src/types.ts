@@ -27,6 +27,12 @@ export type Resource = {
   status: string
 }
 export type Finding = {
+  scope?: 'global' | 'project'
+  target?: string
+  management?: 'managed' | 'unmanaged' | 'unknown'
+  source?: string
+  baseline?: string
+  cleanupAvailable?: boolean
   path: string
   message: string
   code?: string
