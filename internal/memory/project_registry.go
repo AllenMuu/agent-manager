@@ -189,6 +189,7 @@ func (r *ProjectRegistry) load(dir *os.File) (registrySnapshot, error) {
 			return s, ErrUnavailable
 		}
 		s.SchemaVersion = 1
+		s.Projects = make([]registryProject, 0, len(old))
 		r.mu.Lock()
 		defer r.mu.Unlock()
 		for _, p := range old {

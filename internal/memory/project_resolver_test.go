@@ -339,6 +339,98 @@ func TestRegistryV1UpgradeBackupAndStablePipelineAlias(t *testing.T) {
 		t.Fatal(e)
 	}
 }
+
+func TestRegistryEmptyV1UpgradeAndRegister(t *testing.T) {
+	base := projectTestDir(t)
+	path := filepath.Join(base, "projects.json")
+	original := []byte("[]\n")
+	if err := os.WriteFile(path, original, 0600); err != nil {
+		t.Fatal(err)
+	}
+	r, err := OpenProjectRegistry(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	preview, err := r.PreviewUpgrade(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(path)
+	if err != nil || string(before) != string(original) {
+		t.Fatalf("preview changed registry: %q: %v", before, err)
+	}
+	if _, err = os.Stat(preview.Plan().Backup); !os.IsNotExist(err) {
+		t.Fatalf("preview created backup: %v", err)
+	}
+	if _, err = r.CommitMapping(t.Context(), preview, true); err != nil {
+		t.Fatal(err)
+	}
+	backup, err := os.ReadFile(preview.Plan().Backup)
+	if err != nil || string(backup) != string(original) {
+		t.Fatalf("backup = %q: %v", backup, err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var envelope struct {
+		SchemaVersion int             `json:"schemaVersion"`
+		Projects      json.RawMessage `json:"projects"`
+	}
+	if err = json.Unmarshal(data, &envelope); err != nil || envelope.SchemaVersion != 2 || string(envelope.Projects) != "[]" {
+		t.Fatalf("invalid upgraded registry %s: %v", data, err)
+	}
+	r, err = OpenProjectRegistry(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	project := projectTestDir(t)
+	registered, err := r.Register(t.Context(), project, true)
+	if err != nil || registered.ID == "" {
+		t.Fatalf("register: %+v: %v", registered, err)
+	}
+	r, err = OpenProjectRegistry(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := r.Lookup(project)
+	if err != nil || got.ID != registered.ID {
+		t.Fatalf("lookup: %+v: %v", got, err)
+	}
+}
+
+func TestRegistryEmptyV1UpgradeStaleAndInvalidV2(t *testing.T) {
+	base := projectTestDir(t)
+	path := filepath.Join(base, "projects.json")
+	if err := os.WriteFile(path, []byte("[]"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	r, err := OpenProjectRegistry(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	preview, err := r.PreviewUpgrade(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("[]\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = r.CommitMapping(t.Context(), preview, true); !errors.Is(err, ErrProjectStale) {
+		t.Fatalf("stale upgrade: %v", err)
+	}
+	if _, err = os.Stat(preview.Plan().Backup); !os.IsNotExist(err) {
+		t.Fatalf("stale upgrade created backup: %v", err)
+	}
+	for _, data := range []string{`{"schemaVersion":2,"revision":1,"projects":null}`, `{"schemaVersion":2,"revision":1}`} {
+		if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := OpenProjectRegistry(path); !errors.Is(err, ErrUnavailable) {
+			t.Fatalf("accepted %s: %v", data, err)
+		}
+	}
+}
 func TestRegistryRejectsMalformedSchemaAndCrossNamespaceDoesNotAlias(t *testing.T) {
 	r, root, _ := projectTestRegistry(t)
 	s, e := r.snapshot()
