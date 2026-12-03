@@ -294,6 +294,31 @@ func TestPlaceFilesystemDoesNotFallbackForUnrelatedFailuresOrSymlinkOnly(t *test
 	}
 }
 
+func TestPlaceFilesystemAutoDoesNotFallbackOnPrePublishFailure(t *testing.T) {
+	source := t.TempDir()
+	if err := os.WriteFile(filepath.Join(source, "SKILL.md"), []byte("source"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	project, destination := testCodexPlacement(t)
+	calls := 0
+	plan := resource.PlacementPlan{Resource: resource.ManagedResource{Version: "v1", ID: "demo", Kind: resource.Skill, Provenance: resource.Provenance{Source: source}}}
+	_, err := adapter.PlaceFilesystem(plan, adapter.FilesystemPlacementOptions{
+		Project: project, Target: adapter.Codex, Destination: destination,
+		Materialization: adapter.MaterializeAuto, Journal: operation.New(filepath.Join(t.TempDir(), "journal.json")),
+		BeforeFinalPublish: func() error { calls++; return errors.Join(adapter.ErrLinkUnavailable, os.ErrPermission) },
+		Confirm:            func(operation.Plan) bool { return true },
+	})
+	if !errors.Is(err, os.ErrPermission) {
+		t.Fatalf("error = %v, want permission failure", err)
+	}
+	if calls != 1 {
+		t.Fatalf("pre-publication hook called %d times; copy fallback must not run", calls)
+	}
+	if _, err := os.Lstat(destination); !os.IsNotExist(err) {
+		t.Fatalf("destination changed: %v", err)
+	}
+}
+
 func TestPlaceFilesystemRequiresConfirmationAndJournalsReplacement(t *testing.T) {
 	source := t.TempDir()
 	project, destination := testCodexPlacement(t)

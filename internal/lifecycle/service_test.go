@@ -1,6 +1,7 @@
 package lifecycle_test
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -15,6 +16,73 @@ import (
 	"github.com/AllenMuu/skill-manager/internal/resource"
 	"github.com/AllenMuu/skill-manager/internal/skillrepo"
 )
+
+func TestTargetBindingCarriesContextIntoPreview(t *testing.T) {
+	root, project, skill := fixture(t)
+	path := filepath.Join(project, ".codex", "skills", skill.Identifier)
+	context := operation.TargetContext{Agent: string(adapter.Codex), Scope: "project", TargetRoot: project, TargetPath: path, Entry: ".codex/skills"}
+	data, _ := json.Marshal(map[string]any{"Target": adapter.Codex, "Skill": skill, "Context": context})
+	var binding lifecycle.TargetBinding
+	if err := json.Unmarshal(data, &binding); err != nil {
+		t.Fatal(err)
+	}
+	svc := lifecycle.New(filepath.Join(root, "library"), operation.ProjectJournal(project), nil)
+	plan, err := svc.PreviewMany(project, []catalog.Skill{skill}, []adapter.Target{adapter.Codex}, lifecycle.Options{TargetBindings: []lifecycle.TargetBinding{binding}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plan.TargetContexts) != 1 || plan.TargetContexts[0] != context {
+		t.Fatalf("contexts = %#v", plan.TargetContexts)
+	}
+	if _, err := svc.ApplyMany(project, []catalog.Skill{skill}, []adapter.Target{adapter.Codex}, plan, true, lifecycle.Options{TargetBindings: []lifecycle.TargetBinding{binding}}); err != nil {
+		t.Fatal(err)
+	}
+	items, err := svc.List(project)
+	if err != nil || len(items) != 1 {
+		t.Fatalf("inventory = %#v, %v", items, err)
+	}
+	encoded, _ := json.Marshal(items[0])
+	var item struct {
+		TargetContext *operation.TargetContext `json:"targetContext"`
+	}
+	if err := json.Unmarshal(encoded, &item); err != nil {
+		t.Fatal(err)
+	}
+	if item.TargetContext == nil || *item.TargetContext != context {
+		t.Fatalf("inventory context = %#v", item.TargetContext)
+	}
+	resync, err := svc.PreviewResync(lifecycle.ResyncProject, project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(resync.Plan.TargetContexts) != 1 || resync.Plan.TargetContexts[0] != context {
+		t.Fatalf("resync contexts = %#v", resync.Plan.TargetContexts)
+	}
+	if _, err := svc.ApplyResync(resync, true); err != nil {
+		t.Fatal(err)
+	}
+	remove, err := svc.PreviewRemove(project, adapter.Codex, skill.Identifier)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(remove.TargetContexts) != 1 || remove.TargetContexts[0] != context {
+		t.Fatalf("remove contexts = %#v", remove.TargetContexts)
+	}
+}
+
+func TestTargetBindingCannotAuthorizeDifferentDestination(t *testing.T) {
+	root, project, skill := fixture(t)
+	destination := filepath.Join(project, ".agents", "skills", skill.Identifier)
+	context := &operation.TargetContext{Agent: string(adapter.Codex), Scope: "project", TargetRoot: project, TargetPath: destination, Entry: ".agents/skills"}
+	svc := lifecycle.New(filepath.Join(root, "library"), operation.ProjectJournal(project), nil)
+	options := lifecycle.Options{TargetBindings: []lifecycle.TargetBinding{{Target: adapter.Codex, Skill: skill, Context: context}}}
+	if _, err := svc.PreviewMany(project, []catalog.Skill{skill}, []adapter.Target{adapter.Codex}, options); !errors.Is(err, lifecycle.ErrUnsafePath) {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if _, err := os.Lstat(destination); !os.IsNotExist(err) {
+		t.Fatalf("untrusted destination changed: %v", err)
+	}
+}
 
 type recordingSkillHandler struct {
 	resource.SkillHandler

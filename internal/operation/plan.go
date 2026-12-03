@@ -12,6 +12,17 @@ type Change struct {
 	MaterializationMode string `json:"materializationMode,omitempty"`
 }
 
+// TargetContext identifies one reviewed destination. It is evidence, not an
+// authorization to access the recorded paths.
+type TargetContext struct {
+	Agent      string `json:"agent"`
+	Entry      string `json:"entry,omitempty"`
+	Profile    string `json:"profile,omitempty"`
+	TargetRoot string `json:"targetRoot"`
+	TargetPath string `json:"targetPath"`
+	Scope      string `json:"scope"`
+}
+
 // Plan is a preview of a guarded operation.
 type Plan struct {
 	// Version identifies the operation journal schema used by this plan.
@@ -19,10 +30,11 @@ type Plan struct {
 	Version string `json:"version,omitempty"`
 	// ResourceKind identifies the managed resource affected by this plan.
 	// Empty values are normalized to Skill for legacy callers.
-	ResourceKind string   `json:"resourceKind,omitempty"`
-	Operation    string   `json:"operation"`
-	Changes      []Change `json:"changes"`
-	Warnings     []string `json:"warnings"`
+	ResourceKind   string          `json:"resourceKind,omitempty"`
+	Operation      string          `json:"operation"`
+	Changes        []Change        `json:"changes"`
+	Warnings       []string        `json:"warnings"`
+	TargetContexts []TargetContext `json:"targetContexts,omitempty"`
 }
 
 // NewPlan creates a plan for the current Skill operation schema. It keeps
