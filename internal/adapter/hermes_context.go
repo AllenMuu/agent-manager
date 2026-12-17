@@ -225,6 +225,36 @@ func HermesProjectPlacement(project, selection, identifier string) (string, erro
 	return destination, nil
 }
 
+// ResolveHermesProjectTarget computes a project destination from the selected
+// server-side project and a fixed native entry. Recorded target paths must be
+// compared with this result, never used as an input to authorize a write.
+// The selected project must itself be the native Git root: resolving to an
+// ancestor would otherwise expand the server's selected project boundary.
+func ResolveHermesProjectTarget(project, entry, identifier string) (string, error) {
+	var selection string
+	switch entry {
+	case ".hermes/skills":
+		selection = "hermes"
+	case ".agents/skills":
+		selection = "agents"
+	default:
+		return "", fmt.Errorf("%w: unsupported Hermes project entry %q", ErrUnsafePath, entry)
+	}
+	destination, err := HermesProjectPlacement(project, selection, identifier)
+	if err != nil {
+		return "", err
+	}
+	project = filepath.Clean(project)
+	nativeRoot, err := hermesProjectRoot(project)
+	if err != nil {
+		return "", err
+	}
+	if nativeRoot == "" || nativeRoot != project {
+		return "", fmt.Errorf("%w: selected project is not the Hermes project root", ErrUnsafePath)
+	}
+	return destination, nil
+}
+
 // HermesProjectOccupancy inspects both native locations. Its results are exact
 // paths; callers must still bind their identities and revalidate on mutation.
 func HermesProjectOccupancy(project, identifier string) ([]string, error) {
