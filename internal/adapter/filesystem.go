@@ -383,6 +383,9 @@ func PlaceFilesystem(plan resource.PlacementPlan, options FilesystemPlacementOpt
 		return preview, ErrNotConfirmed
 	}
 	if err := validateHermesParents(hermesParents); err != nil {
+		if options.InitialSnapshot == nil {
+			removeSnapshots(before)
+		}
 		return preview, err
 	}
 

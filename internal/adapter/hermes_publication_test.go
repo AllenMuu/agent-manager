@@ -103,3 +103,77 @@ func TestHermesPublicationRejectsParentReplacementAfterConfirmation(t *testing.T
 		t.Fatalf("replacement parent modified: %v", err)
 	}
 }
+
+func TestHermesParentReplacementCleansOnlyOwnedSnapshot(t *testing.T) {
+	for _, callerSnapshot := range []bool{false, true} {
+		t.Run(map[bool]string{false: "publisher snapshot", true: "caller snapshot"}[callerSnapshot], func(t *testing.T) {
+			project, err := filepath.EvalSymlinks(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			parent := filepath.Join(project, ".agents", "skills")
+			if err := os.MkdirAll(filepath.Join(parent, "demo"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Mkdir(filepath.Join(project, ".git"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(parent, "demo", "SKILL.md"), []byte("old"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			source := t.TempDir()
+			if err := os.WriteFile(filepath.Join(source, "SKILL.md"), []byte("new"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			journalDir := t.TempDir()
+			journal := operation.New(filepath.Join(journalDir, "journal.json"))
+			destination := filepath.Join(parent, "demo")
+			options := adapter.FilesystemPlacementOptions{Project: project, Target: adapter.Hermes, Destination: destination, HermesProjectEntry: ".agents/skills", Journal: journal, Conflict: adapter.ConflictReplace, Force: true}
+			var backup string
+			if callerSnapshot {
+				snapshots, err := journal.Capture([]string{destination})
+				if err != nil {
+					t.Fatal(err)
+				}
+				options.InitialSnapshot = &snapshots[0]
+				backup = snapshots[0].Backup
+			}
+			options.Confirm = func(operation.Plan) bool {
+				if err := os.Rename(parent, parent+"-old"); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Mkdir(parent, 0700); err != nil {
+					t.Fatal(err)
+				}
+				return true
+			}
+			plan := resource.PlacementPlan{Resource: resource.ManagedResource{Version: "v1", ID: "demo", Kind: resource.Skill, Provenance: resource.Provenance{Source: source}}}
+			if _, err := adapter.PlaceFilesystem(plan, options); !errors.Is(err, adapter.ErrUnsafePath) {
+				t.Fatalf("replacement = %v", err)
+			}
+			if content, err := os.ReadFile(filepath.Join(parent+"-old", "demo", "SKILL.md")); err != nil || string(content) != "old" {
+				t.Fatalf("old content = %q, %v", content, err)
+			}
+			if _, err := os.Lstat(destination); !os.IsNotExist(err) {
+				t.Fatalf("new destination = %v", err)
+			}
+			if _, err := os.Stat(journal.Path); !os.IsNotExist(err) {
+				t.Fatalf("journal = %v", err)
+			}
+			entries, err := os.ReadDir(filepath.Join(journalDir, ".skill-manager-journal"))
+			if err != nil && !os.IsNotExist(err) {
+				t.Fatal(err)
+			}
+			if callerSnapshot {
+				if _, err := os.Stat(backup); err != nil {
+					t.Fatalf("caller backup lost: %v", err)
+				}
+				if len(entries) != 1 {
+					t.Fatalf("backup count = %d", len(entries))
+				}
+			} else if len(entries) != 0 {
+				t.Fatalf("unreferenced backups = %d", len(entries))
+			}
+		})
+	}
+}
