@@ -142,6 +142,23 @@ func TestHermesProjectPlacementAndOccupancy(t *testing.T) {
 	if _, err := HermesProjectPlacement("//"+strings.TrimPrefix(project, "/"), "agents", "demo"); err == nil {
 		t.Fatal("UNC namespace accepted")
 	}
+	if _, err := HermesProjectOccupancy(project, "demo"); err == nil {
+		t.Fatal("project without native Git root accepted")
+	}
+	if err := os.Mkdir(filepath.Join(project, ".git"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	paths, err := HermesProjectOccupancy(project, "demo")
+	if err != nil || len(paths) != 0 {
+		t.Fatalf("empty occupancy = %v, %v", paths, err)
+	}
+	subdir := filepath.Join(project, "nested")
+	if err := os.Mkdir(subdir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := HermesProjectOccupancy(subdir, "demo"); err == nil {
+		t.Fatal("nested project expanded to Git root")
+	}
 	first := filepath.Join(project, ".hermes", "skills", "demo")
 	second := filepath.Join(project, ".agents", "skills", "demo")
 	for _, path := range []string{first, second} {
@@ -149,9 +166,16 @@ func TestHermesProjectPlacementAndOccupancy(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	paths, err := HermesProjectOccupancy(project, "demo")
+	paths, err = HermesProjectOccupancy(project, "demo")
 	if err != nil || len(paths) != 2 || paths[0] != first || paths[1] != second {
 		t.Fatalf("occupancy = %v, %v", paths, err)
+	}
+	if err := os.Remove(first); err != nil {
+		t.Fatal(err)
+	}
+	paths, err = HermesProjectOccupancy(project, "demo")
+	if err != nil || len(paths) != 1 || paths[0] != second {
+		t.Fatalf("single-entry occupancy = %v, %v", paths, err)
 	}
 	if err := os.RemoveAll(filepath.Join(project, ".agents")); err != nil {
 		t.Fatal(err)

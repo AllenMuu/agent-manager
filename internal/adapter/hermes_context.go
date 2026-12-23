@@ -256,11 +256,12 @@ func ResolveHermesProjectTarget(project, entry, identifier string) (string, erro
 }
 
 // HermesProjectOccupancy inspects both native locations. Its results are exact
-// paths; callers must still bind their identities and revalidate on mutation.
+// paths derived from the selected native project root; callers must still bind
+// their identities and revalidate on mutation.
 func HermesProjectOccupancy(project, identifier string) ([]string, error) {
 	var occupied []string
-	for _, selection := range []string{"hermes", "agents"} {
-		path, err := HermesProjectPlacement(project, selection, identifier)
+	for _, entry := range []string{".hermes/skills", ".agents/skills"} {
+		path, err := ResolveHermesProjectTarget(project, entry, identifier)
 		if err != nil {
 			return nil, err
 		}
