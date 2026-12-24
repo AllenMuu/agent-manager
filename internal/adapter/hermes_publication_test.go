@@ -69,6 +69,62 @@ func TestHermesPublicationRejectsNativeRootChangeBeforePublish(t *testing.T) {
 	}
 }
 
+func TestHermesPublicationRootChangePreservesOtherEntryAcrossModes(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		mode     adapter.MaterializationMode
+		fallback bool
+	}{
+		{"copy", adapter.MaterializeCopyOnly, false},
+		{"auto fallback", adapter.MaterializeAuto, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			project, err := filepath.EvalSymlinks(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Mkdir(filepath.Join(project, ".git"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			other := filepath.Join(project, ".agents", "skills", "demo")
+			if err := os.MkdirAll(other, 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(other, "SKILL.md"), []byte("other"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			source := t.TempDir()
+			if err := os.WriteFile(filepath.Join(source, "SKILL.md"), []byte("source"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			destination := filepath.Join(project, ".hermes", "skills", "demo")
+			journal := operation.New(filepath.Join(t.TempDir(), "journal.json"))
+			options := adapter.FilesystemPlacementOptions{
+				Project: project, Target: adapter.Hermes, Destination: destination,
+				HermesProjectEntry: ".hermes/skills", Materialization: tc.mode, Journal: journal,
+				Confirm:            func(operation.Plan) bool { return true },
+				BeforeFinalPublish: func() error { return os.Rename(filepath.Join(project, ".git"), filepath.Join(project, ".git-old")) },
+			}
+			if tc.fallback {
+				options.BeforeLink = func() error { return adapter.ErrLinkUnavailable }
+			}
+			plan := resource.PlacementPlan{Resource: resource.ManagedResource{Version: "v1", ID: "demo", Kind: resource.Skill, Provenance: resource.Provenance{Source: source}}}
+			if _, err := adapter.PlaceFilesystem(plan, options); !errors.Is(err, adapter.ErrUnsafePath) {
+				t.Fatalf("changed root = %v", err)
+			}
+			if _, err := os.Lstat(destination); !os.IsNotExist(err) {
+				t.Fatalf("destination was published: %v", err)
+			}
+			if got, err := os.ReadFile(filepath.Join(other, "SKILL.md")); err != nil || string(got) != "other" {
+				t.Fatalf("other entry = %q, %v", got, err)
+			}
+			if _, err := os.Stat(journal.Path); !os.IsNotExist(err) {
+				t.Fatalf("journal = %v", err)
+			}
+		})
+	}
+}
+
 func TestHermesPublicationRejectsParentReplacementAfterConfirmation(t *testing.T) {
 	project, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
