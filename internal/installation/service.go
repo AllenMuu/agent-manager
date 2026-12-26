@@ -61,12 +61,14 @@ type ApplyResult struct {
 }
 
 type pendingPreview struct {
-	session string
-	request Request
-	plan    operation.Plan
-	mode    adapter.MaterializationMode
-	state   [32]byte
-	expires time.Time
+	session  string
+	request  Request
+	plan     operation.Plan
+	mode     adapter.MaterializationMode
+	state    [32]byte
+	rootInfo os.FileInfo
+	parents  map[string]os.FileInfo
+	expires  time.Time
 }
 
 // Service owns short-lived installation previews shared by interface adapters.
@@ -125,6 +127,10 @@ func (s *Service) Preview(session string, request Request) (Preview, error) {
 	if err != nil {
 		return Preview{}, err
 	}
+	rootInfo, err := os.Lstat(normalized.Project)
+	if err != nil || !rootInfo.IsDir() || rootInfo.Mode()&os.ModeSymlink != 0 {
+		return Preview{}, fmt.Errorf("%w: installation root changed", ErrInvalidRequest)
+	}
 	life := s.lifecycleService(journal(normalized.Project, normalized.Global))
 	mode := s.currentMaterialization()
 	life.Materialization = mode
@@ -143,18 +149,29 @@ func (s *Service) Preview(session string, request Request) (Preview, error) {
 	if len(plan.Changes) == 0 {
 		return preview, fmt.Errorf("%w: no installation changes", ErrInvalidRequest)
 	}
+	parents, err := placementParents(normalized.Project, plan)
+	if err != nil {
+		return Preview{}, err
+	}
 	state, err := filesystemState(normalized, skills)
 	if err != nil {
 		return Preview{}, fmt.Errorf("capture installation preview state: %w", err)
+	}
+	currentRoot, err := os.Lstat(normalized.Project)
+	if err != nil || !currentRoot.IsDir() || currentRoot.Mode()&os.ModeSymlink != 0 || !os.SameFile(rootInfo, currentRoot) {
+		return Preview{}, fmt.Errorf("%w: installation root changed", ErrInvalidRequest)
 	}
 	id, err := newPreviewID()
 	if err != nil {
 		return Preview{}, err
 	}
 	preview.ID = id
+	if !samePlacementParents(parents) {
+		return Preview{}, fmt.Errorf("%w: installation parent changed", ErrInvalidRequest)
+	}
 	s.mu.Lock()
 	s.expireLocked(time.Now())
-	s.pending[id] = pendingPreview{session: session, request: normalized, plan: plan, mode: mode, state: state, expires: time.Now().Add(previewLifetime)}
+	s.pending[id] = pendingPreview{session: session, request: normalized, plan: plan, mode: mode, state: state, rootInfo: rootInfo, parents: parents, expires: time.Now().Add(previewLifetime)}
 	s.mu.Unlock()
 	return preview, nil
 }
@@ -171,6 +188,10 @@ func (s *Service) Apply(session, previewID string) (ApplyResult, error) {
 	}
 	delete(s.pending, previewID)
 	s.mu.Unlock()
+	rootInfo, err := os.Lstat(pending.request.Project)
+	if err != nil || rootInfo.Mode()&os.ModeSymlink != 0 || !rootInfo.IsDir() || !os.SameFile(pending.rootInfo, rootInfo) || !samePlacementParents(pending.parents) {
+		return ApplyResult{Stale: true}, nil
+	}
 
 	operationJournal := journal(pending.request.Project, pending.request.Global)
 	unlock, err := operationJournal.LockOperation()
@@ -178,6 +199,10 @@ func (s *Service) Apply(session, previewID string) (ApplyResult, error) {
 		return ApplyResult{}, err
 	}
 	defer unlock()
+	rootInfo, err = os.Lstat(pending.request.Project)
+	if err != nil || rootInfo.Mode()&os.ModeSymlink != 0 || !rootInfo.IsDir() || !os.SameFile(pending.rootInfo, rootInfo) || !samePlacementParents(pending.parents) {
+		return ApplyResult{Stale: true}, nil
+	}
 
 	normalized, skills, err := s.resolve(pending.request)
 	if err != nil {
@@ -207,6 +232,42 @@ func (s *Service) Apply(session, previewID string) (ApplyResult, error) {
 		return ApplyResult{Plan: plan}, err
 	}
 	return ApplyResult{Applied: true, Plan: plan}, nil
+}
+
+// placementParents records identities of existing directories in the reviewed
+// destination chain; absent directories may be created by the guarded writer.
+func placementParents(root string, plan operation.Plan) (map[string]os.FileInfo, error) {
+	parents := map[string]os.FileInfo{}
+	for _, change := range plan.Changes {
+		for path := filepath.Dir(change.Path); path != root && path != filepath.Dir(path); path = filepath.Dir(path) {
+			rel, err := filepath.Rel(root, path)
+			if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+				return nil, ErrInvalidRequest
+			}
+			info, err := os.Lstat(path)
+			if os.IsNotExist(err) {
+				continue
+			}
+			if err != nil {
+				return nil, err
+			}
+			if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+				return nil, ErrInvalidRequest
+			}
+			parents[path] = info
+		}
+	}
+	return parents, nil
+}
+
+func samePlacementParents(parents map[string]os.FileInfo) bool {
+	for path, expected := range parents {
+		current, err := os.Lstat(path)
+		if err != nil || !current.IsDir() || current.Mode()&os.ModeSymlink != 0 || !os.SameFile(expected, current) {
+			return false
+		}
+	}
+	return true
 }
 
 func (s *Service) lifecycleService(operationJournal *operation.Journal) *lifecycle.Service {

@@ -84,7 +84,7 @@ func destinationCopyMatches(destination, source string) (bool, error) {
 	return sourceDigest == destinationDigest, nil
 }
 
-func publishSkillCopy(project, destination, source string, replace bool, snapshot operation.Snapshot, beforeStageMove func(string) error, beforeFinalPublish func() error) error {
+func publishSkillCopy(project, destination, source string, replace bool, snapshot operation.Snapshot, beforeStageMove func(string) error, beforeFinalPublish func() error) (result error) {
 	sourceDigest, err := fingerprintPlainSkillTree(source)
 	if err != nil {
 		return err
@@ -93,7 +93,15 @@ func publishSkillCopy(project, destination, source string, replace bool, snapsho
 	if err != nil {
 		return err
 	}
-	defer parent.Close()
+	defer func() {
+		closeErr := parent.Close()
+		if result != nil && len(parent.CreatedPaths()) > 0 {
+			result = errors.Join(result, fmt.Errorf("created parent paths may remain (identity or location may have changed): %v", parent.CreatedPaths()))
+		}
+		if result != nil {
+			result = errors.Join(result, reportCleanupError(closeErr))
+		}
+	}()
 	if !parent.Current() {
 		return errors.Join(ErrUnsafePath, ErrLateConflict)
 	}
@@ -102,7 +110,14 @@ func publishSkillCopy(project, destination, source string, replace bool, snapsho
 	if err != nil {
 		return err
 	}
-	defer stage.Close()
+	defer func() {
+		if result != nil {
+			stagePath := filepath.Dir(stage.Path())
+			result = errors.Join(result, reportCleanupError(stage.ClosePreserving()), fmt.Errorf("candidate or recovery stage may remain or have moved: %s", stagePath))
+		} else {
+			_ = stage.Close()
+		}
+	}()
 	stageRoot := filepath.Dir(stage.Path())
 	candidate := filepath.Join(stageRoot, "skill-copy")
 	if err := copyPlainSkillTree(source, candidate); err != nil {
@@ -205,7 +220,7 @@ func publishSkillCopy(project, destination, source string, replace bool, snapsho
 
 // RemoveManagedCopy removes a copy only after moving it into an anchored
 // recovery stage and verifying its exact journal-recorded fingerprint.
-func RemoveManagedCopy(project, destination, expectedFingerprint string) error {
+func RemoveManagedCopy(project, destination, expectedFingerprint string) (result error) {
 	if expectedFingerprint == "" {
 		return ErrUnsafePath
 	}
@@ -222,7 +237,13 @@ func RemoveManagedCopy(project, destination, expectedFingerprint string) error {
 	if err != nil {
 		return err
 	}
-	defer stage.Close()
+	defer func() {
+		if result != nil {
+			result = errors.Join(result, reportCleanupError(stage.ClosePreserving()), fmt.Errorf("recovery stage may remain or have moved: %s", filepath.Dir(stage.Path())))
+		} else {
+			_ = stage.Close()
+		}
+	}()
 	if exists, err := parent.Exists(name); err != nil {
 		return err
 	} else if !exists {

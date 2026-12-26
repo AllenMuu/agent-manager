@@ -69,7 +69,10 @@ func TestRecordedMaterializationRecognizesOwnedCopyAndRejectsChangedAfterState(t
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := journal.RecordPlanWithMaterializations(operation.NewPlan("activate"), before, after, []operation.Materialization{{
+	plan := operation.NewPlan("activate")
+	context := operation.TargetContext{Agent: "codex", Scope: "project", Entry: ".codex/skills", TargetRoot: filepath.Join(root, "project"), TargetPath: destination}
+	plan.TargetContexts = []operation.TargetContext{context}
+	if err := journal.RecordPlanWithMaterializations(plan, before, after, []operation.Materialization{{
 		Destination: destination, Source: source, SourceVersion: "v1", Method: "copy",
 	}}); err != nil {
 		t.Fatalf("RecordPlanWithMaterializations() error = %v", err)
@@ -80,6 +83,44 @@ func TestRecordedMaterializationRecognizesOwnedCopyAndRejectsChangedAfterState(t
 	}
 	if item.Method != "copy" || item.SourceVersion != "v1" || item.Source != source {
 		t.Fatalf("materialization metadata = %#v", item)
+	}
+	encoded, err := json.Marshal(item)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded struct {
+		TargetContext *operation.TargetContext `json:"targetContext"`
+	}
+	if err := json.Unmarshal(encoded, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if decoded.TargetContext == nil || *decoded.TargetContext != context {
+		t.Fatalf("materialization context = %#v", decoded.TargetContext)
+	}
+	data, err := os.ReadFile(journal.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var entries []map[string]any
+	if err := json.Unmarshal(data, &entries); err != nil {
+		t.Fatal(err)
+	}
+	delete(entries[0]["materializations"].([]any)[0].(map[string]any), "targetContext")
+	legacy, err := json.Marshal(entries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(journal.Path, legacy, 0600); err != nil {
+		t.Fatal(err)
+	}
+	item, ok, err = operation.New(journal.Path).RecordedMaterialization(destination)
+	if err != nil || !ok {
+		t.Fatalf("legacy context record: %v", err)
+	}
+	encoded, _ = json.Marshal(item)
+	decoded.TargetContext = nil
+	if err := json.Unmarshal(encoded, &decoded); err != nil || decoded.TargetContext == nil || *decoded.TargetContext != context {
+		t.Fatalf("legacy context = %#v, %v", decoded.TargetContext, err)
 	}
 	if err := os.WriteFile(filepath.Join(destination, "SKILL.md"), []byte("user edit"), 0o644); err != nil {
 		t.Fatal(err)

@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/AllenMuu/skill-manager/internal/adapter"
 	"github.com/AllenMuu/skill-manager/internal/config"
 	"github.com/AllenMuu/skill-manager/internal/lifecycle"
 	"github.com/AllenMuu/skill-manager/internal/skillimport"
@@ -27,7 +28,50 @@ type skillVersionsOutput struct {
 
 func newSkillsCommand(options *rootOptions) *cobra.Command {
 	command := &cobra.Command{Use: "skill", Short: "Inspect and import Skills in the local repository"}
-	command.AddCommand(newSkillImportCommand(options), newSkillVersionsCommand(options))
+	command.AddCommand(newSkillImportCommand(options), newSkillVersionsCommand(options), newHermesStatusCommand())
+	return command
+}
+
+func newHermesStatusCommand() *cobra.Command {
+	var project, profile string
+	var asJSON bool
+	command := &cobra.Command{
+		Use: "hermes-status", Short: "Inspect Hermes project discovery and trust without changing settings",
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			home, err := os.UserHomeDir()
+			if err != nil {
+				return err
+			}
+			context, err := adapter.ResolveHermesContext(home, os.Getenv("HERMES_HOME"), profile)
+			if err != nil {
+				return err
+			}
+			if project == "" {
+				return fmt.Errorf("--project is required")
+			}
+			project, err = filepath.Abs(project)
+			if err != nil {
+				return err
+			}
+			diagnostic, err := context.ProjectDiagnostics(project)
+			if err != nil {
+				return err
+			}
+			result := struct {
+				Root string `json:"root"`
+				adapter.HermesProjectDiagnostics
+			}{context.Root, diagnostic}
+			if asJSON {
+				return json.NewEncoder(cmd.OutOrStdout()).Encode(result)
+			}
+			_, err = fmt.Fprintf(cmd.OutOrStdout(), "Hermes root: %s\nProject discovery: %s\nProject trust: %s\nNative discovery: %s\n", result.Root, diagnostic.Discovery, diagnostic.Trust, diagnostic.NativeDiscovery)
+			return err
+		},
+	}
+	command.Flags().StringVar(&project, "project", "", "project directory to inspect")
+	command.Flags().StringVar(&profile, "profile", "", "explicit Hermes profile (requires HERMES_HOME to be unset)")
+	command.Flags().BoolVar(&asJSON, "json", false, "render machine-readable JSON")
 	return command
 }
 

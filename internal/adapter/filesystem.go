@@ -149,6 +149,9 @@ type FilesystemPlacementOptions struct {
 	Target      Target
 	Destination string
 	GlobalScope bool
+	// HermesProjectEntry is an independently selected project entry. It is
+	// only valid for the internal Hermes project placement seam.
+	HermesProjectEntry string
 	// SourceRoot anchors rendered SubAgent source materialization. It is
 	// required whenever SourceContent is non-nil.
 	SourceRoot string
@@ -198,6 +201,55 @@ func validateScopedResourcePlacement(target Target, root, destination string, ki
 	return ValidateProjectResourcePlacement(target, root, destination, kind, identifier)
 }
 
+func (options FilesystemPlacementOptions) validatePlacement(kind resource.Kind, identifier string) error {
+	if options.HermesProjectEntry == "" {
+		return validateScopedResourcePlacement(options.Target, options.Project, options.Destination, kind, identifier, options.GlobalScope)
+	}
+	if options.Target != Hermes || options.GlobalScope || kind != resource.Skill {
+		return ErrUnsafePath
+	}
+	expected, err := ResolveHermesProjectTarget(options.Project, options.HermesProjectEntry, identifier)
+	if err != nil {
+		return errors.Join(ErrUnsafePath, err)
+	}
+	actual, err := filepath.Abs(options.Destination)
+	if err != nil || filepath.Clean(actual) != expected {
+		return ErrUnsafePath
+	}
+	return nil
+}
+
+func captureHermesParents(root, destination string) (map[string]os.FileInfo, error) {
+	parents := map[string]os.FileInfo{}
+	for path := filepath.Dir(destination); ; path = filepath.Dir(path) {
+		info, err := os.Lstat(path)
+		if err == nil {
+			if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+				return nil, ErrUnsafePath
+			}
+			parents[path] = info
+		} else if !os.IsNotExist(err) {
+			return nil, err
+		}
+		if path == root {
+			return parents, nil
+		}
+		if filepath.Dir(path) == path {
+			return nil, ErrUnsafePath
+		}
+	}
+}
+
+func validateHermesParents(parents map[string]os.FileInfo) error {
+	for path, old := range parents {
+		info, err := os.Lstat(path)
+		if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 || !os.SameFile(old, info) {
+			return ErrUnsafePath
+		}
+	}
+	return nil
+}
+
 // PlaceFilesystem publishes a resource directory as an absolute symlink at
 // the requested destination. It previews and confirms before changing
 // anything, journals the old state for undo, and never interprets resource
@@ -232,12 +284,19 @@ func PlaceFilesystem(plan resource.PlacementPlan, options FilesystemPlacementOpt
 			return operation.Plan{}, fmt.Errorf("%w: placement project does not match selected project", ErrUnsafePath)
 		}
 	}
-	if err := validateScopedResourcePlacement(options.Target, options.Project, options.Destination, plan.Resource.Kind, plan.Resource.ID, options.GlobalScope); err != nil {
+	if err := options.validatePlacement(plan.Resource.Kind, plan.Resource.ID); err != nil {
 		return operation.Plan{}, err
 	}
 	source, destination, err := safePlacementPaths(plan.Resource, options.Destination)
 	if err != nil {
 		return operation.Plan{}, err
+	}
+	var hermesParents map[string]os.FileInfo
+	if options.HermesProjectEntry != "" {
+		hermesParents, err = captureHermesParents(filepath.Clean(options.Project), destination)
+		if err != nil {
+			return operation.Plan{}, err
+		}
 	}
 	if err := verifyPlacementSource(source, plan.Resource.Kind, options.SourceContent); err != nil {
 		return operation.Plan{}, err
@@ -323,11 +382,17 @@ func PlaceFilesystem(plan resource.PlacementPlan, options FilesystemPlacementOpt
 		}
 		return preview, ErrNotConfirmed
 	}
+	if err := validateHermesParents(hermesParents); err != nil {
+		if options.InitialSnapshot == nil {
+			removeSnapshots(before)
+		}
+		return preview, err
+	}
 
 	// Re-check after confirmation to close the concurrent-edit window. An
 	// existing destination is compared with the pre-confirmation snapshot
 	// before it can be staged, so a new owner is never replaced.
-	if err := validateScopedResourcePlacement(options.Target, options.Project, options.Destination, plan.Resource.Kind, plan.Resource.ID, options.GlobalScope); err != nil {
+	if err := options.validatePlacement(plan.Resource.Kind, plan.Resource.ID); err != nil {
 		return preview, err
 	}
 	if err := verifyPlacementSource(source, plan.Resource.Kind, options.SourceContent); err != nil {
@@ -404,7 +469,7 @@ func PlaceFilesystem(plan resource.PlacementPlan, options FilesystemPlacementOpt
 		}
 		return preview, errors.Join(ErrUnsafePath, errLateConflict)
 	}
-	if err := validateScopedResourcePlacement(options.Target, options.Project, options.Destination, plan.Resource.Kind, plan.Resource.ID, options.GlobalScope); err != nil {
+	if err := options.validatePlacement(plan.Resource.Kind, plan.Resource.ID); err != nil {
 		if sourceState != nil && sourceState.Created {
 			return preview, errors.Join(err, sourceState.Cleanup())
 		}
@@ -423,12 +488,20 @@ func PlaceFilesystem(plan resource.PlacementPlan, options FilesystemPlacementOpt
 				return err
 			}
 		}
+		if options.HermesProjectEntry != "" {
+			if err := validateHermesParents(hermesParents); err != nil {
+				return err
+			}
+			if err := options.validatePlacement(plan.Resource.Kind, plan.Resource.ID); err != nil {
+				return err
+			}
+		}
 		return verifyPublishedSource(sourceState, source, plan.Resource.Kind, options.SourceContent)
 	}
 	beforeLink := func() error {
 		if options.BeforeLink != nil {
 			if err := options.BeforeLink(); err != nil {
-				return err
+				return markLinkCreationFailure(err)
 			}
 		}
 		return beforeFinalPublish()
@@ -438,7 +511,9 @@ func PlaceFilesystem(plan resource.PlacementPlan, options FilesystemPlacementOpt
 		publishErr = publishSkillCopy(options.Project, destination, source, conflict, before[0], options.BeforeStageMove, beforeFinalPublish)
 	} else {
 		publishErr = publishLink(options.Project, destination, source, conflict, before[0], options.BeforeStageMove, options.BeforeRemove, beforeLink, options.BeforeDiscard)
-		if mode == MaterializeAuto && errors.Is(publishErr, ErrLinkUnavailable) {
+		var linkFailure *linkCreationFailure
+		var cleanupErr *cleanupFailure
+		if mode == MaterializeAuto && errors.As(publishErr, &linkFailure) && !errors.As(publishErr, &cleanupErr) {
 			// The link publisher restores a reviewed conflict before returning a
 			// classified link-capability failure. Recheck the exact reviewed owner
 			// before attempting the copy fallback.

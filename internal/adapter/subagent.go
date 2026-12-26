@@ -120,7 +120,7 @@ func (a directoryAdapter) subAgentPlan(definition subagent.Definition, request S
 		if err != nil {
 			plan.UnsupportedFields = []string{"rendered content: " + err.Error()}
 		}
-	case Pi:
+	case Pi, Hermes:
 		// Pi's documented native locations contain Skills, settings, and
 		// context files, but no native SubAgent definition format. Never guess
 		// a write location or claim semantic support.

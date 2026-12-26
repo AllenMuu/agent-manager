@@ -21,6 +21,7 @@ const (
 	ClaudeCode Target = "claude-code"
 	Codex      Target = "codex"
 	Pi         Target = "pi"
+	Hermes     Target = "hermes"
 )
 
 // DetectionRequest selects the local locations an agent adapter may inspect.
@@ -475,11 +476,11 @@ func (a directoryAdapter) Supports(kind resource.Kind) bool {
 	if kind == resource.Skill {
 		return true
 	}
-	return kind == resource.SubAgent && a.target != Pi
+	return kind == resource.SubAgent && a.target != Pi && a.target != Hermes
 }
 
 func (a directoryAdapter) ResourceKinds() []resource.Kind {
-	if a.target == Pi {
+	if a.target == Pi || a.target == Hermes {
 		return []resource.Kind{resource.Skill}
 	}
 	return []resource.Kind{resource.Skill, resource.SubAgent}

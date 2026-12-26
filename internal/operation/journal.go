@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"sort"
+	"strings"
 	"time"
 
 	"github.com/AllenMuu/skill-manager/internal/resource"
@@ -41,6 +43,7 @@ type Entry struct {
 	After            []Snapshot        `json:"after"`
 	Materializations []Materialization `json:"materializations,omitempty"`
 	LinkDependencies []LinkDependency  `json:"linkDependencies,omitempty"`
+	TargetContexts   []TargetContext   `json:"targetContexts,omitempty"`
 }
 
 // LinkDependency stores the exact pre-operation reference chain used by a
@@ -60,12 +63,13 @@ type LinkDependencyHop struct {
 // Materialization records the Skill version and publication method for one
 // journal-owned activation destination.
 type Materialization struct {
-	Destination            string `json:"destination"`
-	Source                 string `json:"source"`
-	SourceVersion          string `json:"sourceVersion"`
-	Method                 string `json:"method"`
-	SourceFingerprint      string `json:"sourceFingerprint"`
-	DestinationFingerprint string `json:"destinationFingerprint"`
+	Destination            string         `json:"destination"`
+	Source                 string         `json:"source"`
+	SourceVersion          string         `json:"sourceVersion"`
+	Method                 string         `json:"method"`
+	SourceFingerprint      string         `json:"sourceFingerprint"`
+	DestinationFingerprint string         `json:"destinationFingerprint"`
+	TargetContext          *TargetContext `json:"targetContext,omitempty"`
 }
 
 // RecordMetadata describes the versioned resource envelope for a journal
@@ -237,6 +241,10 @@ func (j *Journal) RecordPlanWithEvidence(plan Plan, before, after []Snapshot, ma
 	if err := validateMetadata(version, kind); err != nil {
 		return err
 	}
+	contexts, err := normalizedTargetContexts(plan.TargetContexts, before, after)
+	if err != nil {
+		return err
+	}
 	entries, err := j.entries()
 	if err != nil {
 		return err
@@ -244,7 +252,7 @@ func (j *Journal) RecordPlanWithEvidence(plan Plan, before, after []Snapshot, ma
 	if batchID != "" {
 		for _, existing := range entries {
 			if existing.BatchID == batchID {
-				if existing.Operation == plan.Operation && reflectSnapshotsEqual(existing.Before, before) && reflectSnapshotsEqual(existing.After, after) {
+				if existing.Operation == plan.Operation && reflectSnapshotsEqual(existing.Before, before) && reflectSnapshotsEqual(existing.After, after) && reflect.DeepEqual(existing.TargetContexts, contexts) {
 					return nil
 				}
 				return fmt.Errorf("batch %s already has different journal evidence", batchID)
@@ -264,6 +272,20 @@ func (j *Journal) RecordPlanWithEvidence(plan Plan, before, after []Snapshot, ma
 		if err != nil {
 			return fmt.Errorf("resolve materialization source: %w", err)
 		}
+		var matching *TargetContext
+		for _, context := range contexts {
+			if context.TargetPath == item.Destination {
+				if matching != nil {
+					return fmt.Errorf("ambiguous materialization target context")
+				}
+				copy := context
+				matching = &copy
+			}
+		}
+		if item.TargetContext != nil && (matching == nil || *item.TargetContext != *matching) {
+			return fmt.Errorf("materialization target context conflicts with plan")
+		}
+		item.TargetContext = matching
 		found := false
 		for _, snapshot := range after {
 			if snapshot.Path == item.Destination && snapshot.Exists {
@@ -312,7 +334,7 @@ func (j *Journal) RecordPlanWithEvidence(plan Plan, before, after []Snapshot, ma
 	if err := SyncPaths(afterPaths); err != nil {
 		return err
 	}
-	entries = append(entries, Entry{Version: version, ResourceKind: kind, Operation: plan.Operation, BatchID: batchID, At: time.Now().UTC(), Before: before, After: after, Materializations: owned, LinkDependencies: ownedDependencies})
+	entries = append(entries, Entry{Version: version, ResourceKind: kind, Operation: plan.Operation, BatchID: batchID, At: time.Now().UTC(), Before: before, After: after, Materializations: owned, LinkDependencies: ownedDependencies, TargetContexts: contexts})
 	return j.write(entries)
 }
 
@@ -387,6 +409,18 @@ func (j *Journal) RecordedMaterialization(path string) (Materialization, bool, e
 				digest, err := FingerprintPath(abs)
 				if err != nil || digest != item.DestinationFingerprint {
 					return Materialization{}, false, err
+				}
+				if item.TargetContext == nil {
+					for _, context := range entry.TargetContexts {
+						if context.TargetPath != abs {
+							continue
+						}
+						if item.TargetContext != nil {
+							return Materialization{}, false, fmt.Errorf("ambiguous materialization target context")
+						}
+						copy := context
+						item.TargetContext = &copy
+					}
 				}
 				return item, true, nil
 			}
@@ -552,7 +586,7 @@ func (j *Journal) previewUndo() (Plan, []Entry, error) {
 			return Plan{}, nil, err
 		}
 	}
-	plan := Plan{Version: entry.Version, ResourceKind: entry.ResourceKind, Operation: "undo " + entry.Operation}
+	plan := Plan{Version: entry.Version, ResourceKind: entry.ResourceKind, Operation: "undo " + entry.Operation, TargetContexts: append([]TargetContext(nil), entry.TargetContexts...)}
 	for _, snapshot := range entry.Before {
 		plan.Changes = append(plan.Changes, Change{Path: snapshot.Path, Action: "restore pre-operation state"})
 	}
@@ -1021,6 +1055,11 @@ func (j *Journal) entries() ([]Entry, error) {
 		if err := validateMaterializations(entries[i]); err != nil {
 			return nil, err
 		}
+		contexts, err := normalizedTargetContexts(entries[i].TargetContexts, entries[i].Before, entries[i].After)
+		if err != nil {
+			return nil, err
+		}
+		entries[i].TargetContexts = contexts
 		if j.ValidateEntry != nil {
 			if err := j.ValidateEntry(entries[i]); err != nil {
 				return nil, err
@@ -1030,9 +1069,66 @@ func (j *Journal) entries() ([]Entry, error) {
 	return entries, nil
 }
 
+// normalizedTargetContexts validates evidence against both sides of a
+// journal record and gives comparisons a stable order. It does not establish
+// that a root or destination is trusted by the caller.
+func normalizedTargetContexts(input []TargetContext, before, after []Snapshot) ([]TargetContext, error) {
+	if len(input) == 0 {
+		return nil, nil
+	}
+	result := append([]TargetContext(nil), input...)
+	seen := make(map[string]bool, len(result))
+	for _, context := range result {
+		if context.Agent == "" || (context.Scope != "project" && context.Scope != "global") ||
+			!filepath.IsAbs(context.TargetRoot) || filepath.Clean(context.TargetRoot) != context.TargetRoot ||
+			!filepath.IsAbs(context.TargetPath) || filepath.Clean(context.TargetPath) != context.TargetPath {
+			return nil, fmt.Errorf("invalid target context")
+		}
+		rel, err := filepath.Rel(context.TargetRoot, context.TargetPath)
+		if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return nil, fmt.Errorf("target context destination is outside its root")
+		}
+		key := context.Scope + "\x00" + context.TargetPath
+		if seen[key] {
+			return nil, fmt.Errorf("duplicate target context")
+		}
+		seen[key] = true
+		for _, snapshots := range [][]Snapshot{before, after} {
+			found := false
+			for _, snapshot := range snapshots {
+				if snapshot.Path == context.TargetPath {
+					found = true
+					break
+				}
+			}
+			if !found {
+				return nil, fmt.Errorf("target context does not match journal snapshots")
+			}
+		}
+	}
+	sort.Slice(result, func(i, j int) bool {
+		if result[i].TargetPath != result[j].TargetPath {
+			return result[i].TargetPath < result[j].TargetPath
+		}
+		return result[i].Scope < result[j].Scope
+	})
+	return result, nil
+}
+
 func validateMaterializations(entry Entry) error {
 	seen := make(map[string]bool, len(entry.Materializations))
 	for _, item := range entry.Materializations {
+		if item.TargetContext != nil {
+			found := false
+			for _, context := range entry.TargetContexts {
+				if context == *item.TargetContext && context.TargetPath == item.Destination {
+					found = true
+				}
+			}
+			if !found {
+				return fmt.Errorf("operation journal materialization target context conflicts with entry")
+			}
+		}
 		if item.Method != "copy" && item.Method != "symlink" {
 			return fmt.Errorf("operation journal contains unsupported Skill materialization method %q", item.Method)
 		}
