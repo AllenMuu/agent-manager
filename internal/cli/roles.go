@@ -4,13 +4,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 
 	"github.com/AllenMuu/skill-manager/internal/adapter"
 	"github.com/AllenMuu/skill-manager/internal/config"
 	"github.com/AllenMuu/skill-manager/internal/memory"
 	"github.com/AllenMuu/skill-manager/internal/memorypipeline"
+	"github.com/AllenMuu/skill-manager/internal/memoryprovider"
 	"github.com/AllenMuu/skill-manager/internal/role"
 	"github.com/AllenMuu/skill-manager/internal/taskcontext"
 	"github.com/spf13/cobra"
@@ -55,57 +54,102 @@ func newRoleContextCommand(rootOptions *rootOptions) *cobra.Command {
 		if err != nil {
 			return fmt.Errorf("invalid Memory configuration")
 		}
-		var gateway *memory.Gateway
-		var owner memory.Owner
-		if loaded.Memory != nil && loaded.Memory.Provider == memory.StructuredLocalProviderID {
-			gateway, owner, err = configuredGateway(rootOptions, memoryOwnerOptions{project: project, registry: registryPath}, false)
+		structured := loaded.Memory != nil && loaded.Memory.Provider == memory.StructuredLocalProviderID
+		effective := *rootOptions
+		if effective.configPath == "" {
+			effective.configPath, err = config.DefaultPath()
 			if err != nil {
 				return err
 			}
 		}
-		dataRoot := project
-		_, localDBErr := os.Stat(filepath.Join(project, ".agent-manager", "memory.db"))
-		_, registryErr := os.Lstat(rootOptions.configPath + ".projects.json")
-		hasRegistry := rootOptions.configPath != "" && !os.IsNotExist(registryErr)
-		resolvePipeline := !disableMemoryPipeline && (loaded.Memory != nil || registryPath != "" || hasRegistry || localDBErr == nil)
-		if resolvePipeline {
-			resolvedOwner, resolvedRoot, e := pipelineProject(rootOptions, memoryOwnerOptions{project: project, registry: registryPath})
-			if e != nil {
-				return e
-			}
-			owner = resolvedOwner
-			dataRoot = resolvedRoot
+		explicitRegistry := cmd.Flags().Changed("memory-registry")
+		if explicitRegistry && registryPath == "" {
+			return memory.ErrInvalidInput
 		}
-		pipelineStore, pipelineErr := (*memorypipeline.Store)(nil), memorypipeline.ErrPipelineNotInitialized
-		if resolvePipeline {
-			pipelineStore, pipelineErr = openResolvedPipelineStore(rootOptions, memoryOwnerOptions{project: project, registry: registryPath}, dataRoot, true)
+		selectedRegistry := registryPath
+		if !explicitRegistry {
+			selectedRegistry = effective.configPath + ".projects.json"
 		}
-		if pipelineErr == nil {
-			if owner.Kind != memory.OwnerProject {
-				owner, _, err = pipelineProject(rootOptions, memoryOwnerOptions{project: project, registry: registryPath})
+		var gateway *memory.Gateway
+		var owner memory.Owner
+		var resolution memory.RoleProjectResolution
+		if disableMemoryPipeline {
+			if structured {
+				gateway, owner, err = configuredGateway(&effective, memoryOwnerOptions{project: project, registry: selectedRegistry}, false)
 				if err != nil {
-					_ = pipelineStore.Close()
 					return err
 				}
 			}
-			resolver, resolverErr := memorypipeline.NewResolver(owner.ProjectID, pipelineStore, gateway, nil)
-			if resolverErr != nil {
-				_ = pipelineStore.Close()
-				return resolverErr
+		} else {
+			req := memory.RoleProjectRequest{Directory: project, RegistryPath: selectedRegistry, ExplicitRegistry: explicitRegistry, RequireMemory: structured}
+			if structured && loaded.Memory.Configuration.Kind == "file" {
+				req.CanonicalRoots = []string{loaded.Memory.Configuration.Name}
 			}
-			defer pipelineStore.Close()
-			options.MemoryPipeline = resolver
-			options.MemoryPipelineOwner = owner
-		} else if !errors.Is(pipelineErr, memorypipeline.ErrPipelineNotInitialized) {
-			return pipelineErr
-		} else if gateway != nil {
+			resolution, err = memory.ResolveRoleProject(cmd.Context(), req)
+			if err != nil {
+				return memory.SafeError(err)
+			}
+			owner, _ = resolution.Owner()
+			if err = resolution.Revalidate(cmd.Context()); err != nil {
+				return err
+			}
+			if structured {
+				if !containsMemoryScope(loaded.Memory.Scopes, memory.ScopeProject) {
+					return memory.ErrUnsupported
+				}
+				provider, openErr := memoryprovider.Open(*loaded.Memory)
+				if openErr != nil && !errors.Is(openErr, memory.ErrUnavailable) {
+					return memory.SafeError(openErr)
+				}
+				if openErr != nil {
+					provider = nil
+				}
+				gateway, err = memory.NewGateway(provider, memory.Access{ReadOwners: []memory.Owner{owner}, ProjectCheck: func(bool) error {
+					return resolution.Revalidate(cmd.Context())
+				}}, loaded.Memory.Retrieval)
+				if err != nil {
+					return err
+				}
+			}
+			if dataRoot := resolution.PipelineDirectory(); dataRoot != "" {
+				if err = resolution.Revalidate(cmd.Context()); err != nil {
+					return err
+				}
+				pipelineStore, pipelineErr := memorypipeline.OpenProjectStoreReadOnly(dataRoot)
+				if pipelineErr == nil {
+					defer pipelineStore.Close()
+					pipelineStore.SetProjectBoundary(func() error { return resolution.Revalidate(cmd.Context()) })
+					resolver, resolverErr := memorypipeline.NewResolver(owner.ProjectID, pipelineStore, gateway, nil)
+					if resolverErr != nil {
+						return resolverErr
+					}
+					options.MemoryPipeline = resolver
+					options.MemoryPipelineOwner = owner
+				} else if !errors.Is(pipelineErr, memorypipeline.ErrPipelineNotInitialized) {
+					return pipelineErr
+				}
+			}
+		}
+		if options.MemoryPipeline == nil && gateway != nil {
 			options.MemoryGateway = gateway
 			options.MemoryOwner = owner
+		}
+		if !disableMemoryPipeline {
+			if err = resolution.Revalidate(cmd.Context()); err != nil {
+				return err
+			}
 		}
 		bundle, err := taskcontext.ResolveWithOptions(options)
 
 		if err != nil {
 			return err
+		}
+		// A provider diagnostic must not turn a changed project boundary into a
+		// successful task-only handoff while the context was being read.
+		if !disableMemoryPipeline {
+			if err = resolution.Revalidate(cmd.Context()); err != nil {
+				return err
+			}
 		}
 		return json.NewEncoder(cmd.OutOrStdout()).Encode(struct {
 			Binding role.Binding       `json:"binding"`

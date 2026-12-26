@@ -51,21 +51,7 @@ func projectDeclaration(target, id, registeredRoot string) ([]pathObservation, e
 			if e != nil || !stateInfo.IsDir() || stateInfo.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() || info.Size() > maxProjectDeclarationBytes {
 				return nil, ErrInvalidInput
 			}
-			file, e := openMemoryFileNoFollow(path)
-			if e != nil {
-				return nil, ErrInvalidInput
-			}
-			opened, e := file.Stat()
-			if e != nil || !os.SameFile(info, opened) {
-				file.Close()
-				return nil, ErrProjectStale
-			}
-			data, e := io.ReadAll(io.LimitReader(file, maxProjectDeclarationBytes+1))
-			file.Close()
-			if e != nil || len(data) > maxProjectDeclarationBytes {
-				return nil, ErrInvalidInput
-			}
-			declaration, e := decodeProjectDeclaration(data)
+			declaration, e := readProjectDeclaration(path, info)
 			if e != nil {
 				return nil, e
 			}
@@ -102,6 +88,33 @@ func projectDeclaration(target, id, registeredRoot string) ([]pathObservation, e
 		}
 	}
 	return observations, nil
+}
+
+// readProjectDeclaration is shared with the Roles-only absence proof so Git
+// hints cannot bypass bounded declaration validation.
+func readProjectDeclaration(path string, info os.FileInfo) (projectDeclarationData, error) {
+	data, err := readProjectDeclarationBytes(path, info)
+	if err != nil {
+		return projectDeclarationData{}, err
+	}
+	return decodeProjectDeclaration(data)
+}
+
+func readProjectDeclarationBytes(path string, info os.FileInfo) ([]byte, error) {
+	file, err := openMemoryFileNoFollow(path)
+	if err != nil {
+		return nil, ErrInvalidInput
+	}
+	defer file.Close()
+	opened, err := file.Stat()
+	if err != nil || !os.SameFile(info, opened) {
+		return nil, ErrProjectStale
+	}
+	data, err := io.ReadAll(io.LimitReader(file, maxProjectDeclarationBytes+1))
+	if err != nil || len(data) > maxProjectDeclarationBytes {
+		return nil, ErrInvalidInput
+	}
+	return data, nil
 }
 
 type projectDeclarationData struct {

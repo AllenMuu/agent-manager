@@ -74,7 +74,6 @@ func (r *ProjectResolver) Resolve(ctx context.Context, req ProjectResolveRequest
 	if req.Intent != ProjectResolve && req.Intent != ProjectRead && req.Intent != ProjectCapture && req.Intent != ProjectConsolidate {
 		return ProjectResolution{}, ErrInvalidInput
 	}
-	write := req.Intent == ProjectCapture || req.Intent == ProjectConsolidate
 	if req.ProjectID != "" && validateStructuredToken("project ID", req.ProjectID) != nil {
 		return ProjectResolution{}, ErrInvalidInput
 	}
@@ -82,6 +81,15 @@ func (r *ProjectResolver) Resolve(ctx context.Context, req ProjectResolveRequest
 	if err != nil {
 		return ProjectResolution{}, err
 	}
+	return r.resolveSnapshot(ctx, req, s)
+}
+
+// Roles select exact operator authority and resolve against one complete snapshot.
+func (r *ProjectResolver) resolveSnapshot(ctx context.Context, req ProjectResolveRequest, s registrySnapshot) (ProjectResolution, error) {
+	if err := operationContext(ctx); err != nil {
+		return ProjectResolution{}, err
+	}
+	write := req.Intent == ProjectCapture || req.Intent == ProjectConsolidate
 	// Authorization errors take precedence over diagnostics/revision information.
 	targets := append([]string(nil), req.Targets...)
 	if len(targets) == 0 {
