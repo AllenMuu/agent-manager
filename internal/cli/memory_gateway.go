@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,9 +14,13 @@ import (
 	"github.com/spf13/cobra"
 )
 
-type memoryOwnerOptions struct{ project, user, registry, agent, session string }
+type memoryOwnerOptions struct {
+	project, user, registry, agent, session string
+	targets                                 []string
+}
 
 func (o *memoryOwnerOptions) flags(cmd *cobra.Command) {
+	cmd.Flags().StringArrayVar(&o.targets, "target", nil, "absolute target path (repeatable); validated before provider access")
 	cmd.Flags().StringVar(&o.project, "project", "", "registered project directory")
 	cmd.Flags().StringVar(&o.user, "user", "", "explicit operator user identity")
 	cmd.Flags().StringVar(&o.registry, "registry", "", "explicit project registry file (default: config path + .projects.json)")
@@ -41,20 +46,24 @@ func projectRegistry(rootOptions *rootOptions, path string) (*memory.ProjectRegi
 	return registry, memory.SafeError(err)
 }
 func (o memoryOwnerOptions) owner(rootOptions *rootOptions) (memory.Owner, error) {
-	if (o.project == "") == (o.user == "") {
+	if o.project != "" && o.user != "" || o.user != "" && len(o.targets) > 0 {
 		return memory.Owner{}, fmt.Errorf("select exactly one explicit --project or --user context")
 	}
 	owner := memory.Owner{Kind: memory.OwnerUser, UserID: o.user}
-	if o.project != "" {
-		registry, err := projectRegistry(rootOptions, o.registry)
+	if o.project != "" || o.user == "" {
+		resolution, err := o.resolveProject(rootOptions, false)
 		if err != nil {
 			return memory.Owner{}, err
 		}
-		identity, err := registry.Lookup(o.project)
-		if err != nil {
-			return memory.Owner{}, memory.SafeError(err)
+		if len(resolution.Projects) == 0 {
+			return memory.Owner{}, memory.ErrProjectAmbiguous
 		}
-		owner = memory.Owner{Kind: memory.OwnerProject, ProjectID: identity.ID}
+		owner = memory.Owner{Kind: memory.OwnerProject, ProjectID: resolution.Projects[0].ID}
+		for _, p := range resolution.Projects {
+			if p.ID != owner.ProjectID {
+				return memory.Owner{}, memory.ErrProjectAmbiguous
+			}
+		}
 	}
 	if o.agent != "" && o.session != "" {
 		return memory.Owner{}, fmt.Errorf("select at most one AGENT or SESSION partition")
@@ -74,6 +83,18 @@ func configuredGateway(rootOptions *rootOptions, o memoryOwnerOptions, write boo
 	if err != nil {
 		return nil, owner, err
 	}
+	var resolution memory.ProjectResolution
+	if o.project != "" || o.user == "" {
+		resolution, err = o.resolveProject(rootOptions, write)
+		if err != nil {
+			return nil, owner, err
+		}
+		for _, p := range resolution.Projects {
+			if p.ID != owner.ProjectID {
+				return nil, owner, memory.ErrOwnershipDenied
+			}
+		}
+	}
 	loaded, err := config.Load(rootOptions.configPath)
 	if err != nil {
 		return nil, owner, fmt.Errorf("invalid Memory configuration")
@@ -91,6 +112,14 @@ func configuredGateway(rootOptions *rootOptions, o memoryOwnerOptions, write boo
 	access := memory.Access{ReadOwners: []memory.Owner{owner}}
 	if write {
 		access.WriteOwners = []memory.Owner{owner}
+	}
+	if owner.ProjectID != "" {
+		projectOwner := memory.Owner{Kind: memory.OwnerProject, ProjectID: owner.ProjectID}
+		projectAccess := memory.Access{ReadOwners: []memory.Owner{projectOwner}}
+		if write {
+			projectAccess.WriteOwners = []memory.Owner{projectOwner}
+		}
+		access.ProjectCheck = func(bool) error { return resolution.Revalidate(context.Background(), projectAccess) }
 	}
 	provider, err := memoryprovider.Open(*loaded.Memory)
 	if err != nil && !errors.Is(err, memory.ErrUnavailable) {
@@ -119,6 +148,7 @@ func confirmMemoryPlan(cmd *cobra.Command, yes bool) (bool, error) {
 }
 func newMemoryProjectCommand(rootOptions *rootOptions) *cobra.Command {
 	parent := &cobra.Command{Use: "project", Short: "Explicitly map stable Memory project identities"}
+	parent.AddCommand(newMemoryProjectResolveCommand(rootOptions), newMemoryProjectAliasCommand(rootOptions), newMemoryProjectUpgradeCommand(rootOptions), newMemoryProjectPipelineCommand(rootOptions))
 	for _, operation := range []string{"register", "relocate"} {
 		var project, registryPath string
 		var yes bool

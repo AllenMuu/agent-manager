@@ -28,10 +28,12 @@ type RecordObservation struct {
 	Evidence []string        `json:"evidence,omitempty"`
 }
 type SessionConfig struct {
-	Observer        func(Event)  `json:"-"`
-	Agent           string       `json:"agent"`
-	Owner           memory.Owner `json:"owner"`
-	AllowWeakWrites bool         `json:"allowWeakWrites"`
+	ResolveTargets  func(context.Context, []string, bool) (memory.ProjectResolution, error) `json:"-"`
+	CheckTargets    func(context.Context, []string, bool) error                             `json:"-"`
+	Observer        func(Event)                                                             `json:"-"`
+	Agent           string                                                                  `json:"agent"`
+	Owner           memory.Owner                                                            `json:"owner"`
+	AllowWeakWrites bool                                                                    `json:"allowWeakWrites"`
 }
 type MechanismStatus struct {
 	WeakAdd         bool           `json:"weakAdd"`
@@ -48,6 +50,7 @@ type MechanismStatus struct {
 	SessionObserved map[string]int `json:"sessionObserved"`
 }
 type arguments struct {
+	Targets         []string             `json:"targets,omitempty"`
 	Operation       memory.Operation     `json:"operation,omitempty"`
 	Record          memory.NewRecord     `json:"record,omitempty"`
 	ExpectedVersion uint64               `json:"observedVersion,omitempty"`
@@ -93,7 +96,11 @@ func NewServer(g *memory.Gateway, c SessionConfig) (*mcp.Server, error) {
 	observed := map[string]int{}
 	calls := 0
 	previews := map[string]memory.WeakPreview{}
+	targetPreviews := map[string]memory.ProjectResolution{}
 	add := func(name, description string, properties map[string]any, required []string, action func(context.Context, arguments) (any, error)) {
+		if name != "memory_status" {
+			properties["targets"] = map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "maxItems": 256}
+		}
 		if required == nil {
 			required = []string{}
 		}
@@ -160,6 +167,15 @@ func NewServer(g *memory.Gateway, c SessionConfig) (*mcp.Server, error) {
 			if name != "memory_status" && a.Owner != c.Owner {
 				return finish(nil, memory.ErrOwnershipDenied), nil
 			}
+			if name != "memory_status" && len(a.Targets) > 0 {
+				if c.CheckTargets == nil {
+					return finish(nil, memory.ErrUnsupported), nil
+				}
+				write := name == "memory_preview_weak" || name == "memory_confirm_weak"
+				if err := c.CheckTargets(ctx, a.Targets, write); err != nil {
+					return finish(nil, err), nil
+				}
+			}
 			value, err := action(ctx, a)
 			if err == nil {
 				mu.Lock()
@@ -195,6 +211,17 @@ func NewServer(g *memory.Gateway, c SessionConfig) (*mcp.Server, error) {
 			if a.Owner != a.Record.Owner {
 				return nil, memory.ErrOwnershipDenied
 			}
+			var targetResolution memory.ProjectResolution
+			if len(a.Targets) > 0 {
+				if c.ResolveTargets == nil {
+					return nil, memory.ErrUnsupported
+				}
+				var err error
+				targetResolution, err = c.ResolveTargets(ctx, a.Targets, true)
+				if err != nil {
+					return nil, err
+				}
+			}
 			preview, err := g.PreviewWeak(ctx, memory.Mutation{Operation: a.Operation, Record: a.Record, ID: a.ID, ExpectedVersion: a.ExpectedVersion})
 			if err != nil {
 				return nil, err
@@ -205,20 +232,34 @@ func NewServer(g *memory.Gateway, c SessionConfig) (*mcp.Server, error) {
 				return nil, memory.ErrInvalidInput
 			}
 			previews[preview.IntentID()] = preview
+			if len(a.Targets) > 0 {
+				targetPreviews[preview.IntentID()] = targetResolution
+			}
 			return map[string]any{"intentId": preview.IntentID(), "plan": preview.Plan()}, nil
 		})
 		add("memory_confirm_weak", "Confirm exactly one displayed weak preview with exact intentId, owner, source and confirmed=true; no automatic retry", map[string]any{"owner": ownerSchema, "intentId": str, "confirmed": map[string]any{"type": "boolean"}, "source": str}, []string{"owner", "intentId", "confirmed", "source"}, func(ctx context.Context, a arguments) (any, error) {
 			mu.Lock()
 			preview, ok := previews[a.IntentID]
+			boundTargets, hasTargets := targetPreviews[a.IntentID]
 			mu.Unlock()
 			if !ok {
 				return nil, memory.ErrNotConfirmed
+			}
+			if hasTargets {
+				current := memory.Access{ReadOwners: []memory.Owner{c.Owner}}
+				if c.AllowWeakWrites {
+					current.WriteOwners = []memory.Owner{c.Owner}
+				}
+				if err := boundTargets.Revalidate(ctx, current); err != nil {
+					return nil, err
+				}
 			}
 			record, err := g.CommitWeak(ctx, preview, memory.Confirmation{Confirmed: a.Confirmed, IntentID: a.IntentID, Owner: a.Owner, Source: a.Source})
 			// Wrong confirmation does not consume the preview; an attempted write does.
 			if err != memory.ErrNotConfirmed {
 				mu.Lock()
 				delete(previews, a.IntentID)
+				delete(targetPreviews, a.IntentID)
 				mu.Unlock()
 			}
 			return record, err

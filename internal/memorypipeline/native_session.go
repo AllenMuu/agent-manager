@@ -30,10 +30,11 @@ const (
 // files. It keeps only a bounded summary and source digest in the derived
 // database; transcript text remains in the runtime's native file.
 type NativeSessionProvider struct {
-	runtime     string
-	sourceDir   string
-	projectID   string
-	projectRoot string
+	runtime      string
+	sourceDir    string
+	projectID    string
+	projectRoot  string
+	projectCheck func(string) error
 }
 
 func NewCodexRolloutProvider(sourceDir, projectID, projectRoot string) (*NativeSessionProvider, error) {
@@ -95,7 +96,7 @@ func (p *NativeSessionProvider) Discover(ctx context.Context, projectID string) 
 		if err != nil {
 			return nil, err
 		}
-		if !complete || !samePath(evidenceProjectRoot(evidence), p.projectRoot) {
+		if !complete || p.projectCheck == nil && !samePath(evidenceProjectRoot(evidence), p.projectRoot) {
 			continue
 		}
 		ref, err := referenceFor(evidence)
@@ -132,7 +133,7 @@ func (p *NativeSessionProvider) Read(ctx context.Context, ref RunEvidenceRef) (R
 		if err != nil {
 			return RunEvidence{}, err
 		}
-		if evidence.Ref.NativeRunID != ref.NativeRunID || !samePath(evidenceProjectRoot(evidence), p.projectRoot) {
+		if evidence.Ref.NativeRunID != ref.NativeRunID || p.projectCheck == nil && !samePath(evidenceProjectRoot(evidence), p.projectRoot) {
 			continue
 		}
 		if !complete {
@@ -202,16 +203,31 @@ func (p *NativeSessionProvider) readPath(path string) (RunEvidence, bool, error)
 	var evidence RunEvidence
 	var projectRoot string
 	var complete bool
+	expected := p.projectRoot
+	if p.projectCheck != nil {
+		expected = ""
+	}
 	if p.runtime == "codex" {
-		evidence, projectRoot, complete, err = parseCodexRollout(data, p.projectID, p.projectRoot, digest)
+		evidence, projectRoot, complete, err = parseCodexRollout(data, p.projectID, expected, digest)
 	} else {
-		evidence, projectRoot, complete, err = parsePiSession(data, p.projectID, p.projectRoot, digest)
+		evidence, projectRoot, complete, err = parsePiSession(data, p.projectID, expected, digest)
 	}
 	if err != nil {
 		return RunEvidence{}, false, err
 	}
-	if projectRoot != "" && nativeProjectMatches(projectRoot, p.projectRoot) {
-		evidence.projectRoot = p.projectRoot
+	if projectRoot != "" {
+		if p.projectCheck != nil {
+			if err := p.projectCheck(projectRoot); err != nil {
+				return RunEvidence{}, false, err
+			}
+		}
+		if p.projectCheck != nil || nativeProjectMatches(projectRoot, p.projectRoot) {
+			evidence.projectRoot = p.projectRoot
+			if p.projectCheck != nil {
+				evidence.projectRoot = projectRoot
+			}
+			evidence.WorkspaceCWD = projectRoot
+		}
 	}
 	return evidence, complete, nil
 }
@@ -480,6 +496,9 @@ func nativeSourceReference(ref, runtime, nativeID string) bool {
 func nativeProjectMatches(nativeRoot, expectedRoot string) bool {
 	if !filepath.IsAbs(nativeRoot) {
 		return false
+	}
+	if expectedRoot == "" {
+		return true
 	}
 	resolved, err := filepath.EvalSymlinks(nativeRoot)
 	return err == nil && filepath.Clean(resolved) == filepath.Clean(expectedRoot)

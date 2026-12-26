@@ -15,7 +15,9 @@ import (
 // cannot broaden its exact owner, writer authority or provider selection.
 type AccessConfig struct {
 	SessionConfig
-	Provider memory.ProviderConfig `json:"provider"`
+	Registry         string                `json:"registry,omitempty"`
+	ProjectDirectory string                `json:"projectDirectory,omitempty"`
+	Provider         memory.ProviderConfig `json:"provider"`
 }
 
 func LoadAccess(path string) (AccessConfig, error) {
@@ -41,9 +43,50 @@ func LoadAccess(path string) (AccessConfig, error) {
 	if !hasProject {
 		return c, memory.ErrUnsupported
 	}
+	if c.Registry != "" {
+		registry, err := memory.OpenProjectRegistry(c.Registry)
+		if err != nil {
+			return c, memory.SafeError(err)
+		}
+		resolver := memory.NewProjectResolver(registry)
+		access := memory.Access{ReadOwners: []memory.Owner{c.Owner}}
+		if c.AllowWeakWrites {
+			access.WriteOwners = []memory.Owner{c.Owner}
+		}
+		initialTargets := []string(nil)
+		if c.ProjectDirectory != "" {
+			initialTargets = []string{c.ProjectDirectory}
+		}
+		initial, err := resolver.Resolve(context.Background(), memory.ProjectResolveRequest{Intent: memory.ProjectRead, Access: access, ProjectID: c.Owner.ProjectID, Targets: initialTargets})
+		if err != nil {
+			return c, memory.SafeError(err)
+		}
+		c.ResolveTargets = func(ctx context.Context, targets []string, write bool) (memory.ProjectResolution, error) {
+			if len(targets) == 0 {
+				targets = initialTargets
+			}
+			intent := memory.ProjectRead
+			if write {
+				intent = memory.ProjectCapture
+			}
+			return resolver.Resolve(ctx, memory.ProjectResolveRequest{Intent: intent, Access: access, ProjectID: c.Owner.ProjectID, Targets: targets, ExpectedRevision: &initial.Revision})
+		}
+		c.CheckTargets = func(ctx context.Context, targets []string, write bool) error {
+			_, err := c.ResolveTargets(ctx, targets, write)
+			return err
+		}
+
+	} else if c.ProjectDirectory != "" {
+		return c, memory.ErrInvalidInput
+	}
 	return c, nil
 }
 func (c AccessConfig) Gateway() (*memory.Gateway, error) {
+	if c.CheckTargets != nil {
+		if err := c.CheckTargets(context.Background(), nil, false); err != nil {
+			return nil, err
+		}
+	}
 	provider, err := memoryprovider.OpenWithSecrets(c.Provider, fileSecrets{})
 	if err != nil {
 		return nil, memory.SafeError(err)
@@ -51,6 +94,9 @@ func (c AccessConfig) Gateway() (*memory.Gateway, error) {
 	access := memory.Access{ReadOwners: []memory.Owner{c.Owner}, AllowWeakWrites: c.AllowWeakWrites}
 	if c.AllowWeakWrites {
 		access.WriteOwners = []memory.Owner{c.Owner}
+	}
+	if c.CheckTargets != nil {
+		access.ProjectCheck = func(write bool) error { return c.CheckTargets(context.Background(), nil, write) }
 	}
 	return memory.NewGateway(provider, access, c.Provider.Retrieval)
 }

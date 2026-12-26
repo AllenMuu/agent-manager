@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -45,11 +46,11 @@ func newMemoryPipelineCandidateClaimCommand(rootOptions *rootOptions) *cobra.Com
 	var key, workflow, outcome string
 	var generalizable, yes bool
 	cmd := &cobra.Command{Use: "claim <evidence-id>", Short: "Record an explicitly confirmed procedure claim against one imported run", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
-		owner, project, err := pipelineProject(rootOptions, o)
+		owner, _, err := pipelineProject(rootOptions, o)
 		if err != nil {
 			return err
 		}
-		store, provider, err := openPipelineAndRunProvider(project, owner, sources)
+		store, provider, err := openPipelineAndRunProvider(rootOptions, o, sources)
 		if err != nil {
 			return err
 		}
@@ -126,7 +127,7 @@ func newMemoryPipelineCandidateConvertCommand(rootOptions *rootOptions) *cobra.C
 		if err != nil {
 			return err
 		}
-		store, err := memorypipeline.OpenProjectStore(project)
+		store, err := openResolvedPipelineStore(rootOptions, o, project, false)
 		if err != nil {
 			return err
 		}
@@ -213,11 +214,11 @@ func newMemoryPipelineCandidateDetectCommand(rootOptions *rootOptions) *cobra.Co
 	var o memoryOwnerOptions
 	var sources memoryEvidenceSourceOptions
 	cmd := &cobra.Command{Use: "detect", Short: "Detect repeated generalizable procedures from imported completed runs", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
-		owner, project, err := pipelineProject(rootOptions, o)
+		owner, _, err := pipelineProject(rootOptions, o)
 		if err != nil {
 			return err
 		}
-		store, provider, err := openPipelineAndRunProvider(project, owner, sources)
+		store, provider, err := openPipelineAndRunProvider(rootOptions, o, sources)
 		if err != nil {
 			return err
 		}
@@ -241,7 +242,7 @@ func newMemoryPipelineCandidateListCommand(rootOptions *rootOptions) *cobra.Comm
 		if err != nil {
 			return err
 		}
-		store, err := memorypipeline.OpenProjectStore(project)
+		store, err := openResolvedPipelineStore(rootOptions, o, project, true)
 		if err != nil {
 			return err
 		}
@@ -275,7 +276,7 @@ func newMemoryPipelineCandidateReviewCommand(rootOptions *rootOptions) *cobra.Co
 		default:
 			return fmt.Errorf("--decision must be approve or reject")
 		}
-		store, err := memorypipeline.OpenProjectStore(project)
+		store, err := openResolvedPipelineStore(rootOptions, o, project, false)
 		if err != nil {
 			return err
 		}
@@ -311,9 +312,43 @@ func newMemoryPipelineCandidateReviewCommand(rootOptions *rootOptions) *cobra.Co
 
 func newMemoryPipelineInitCommand(rootOptions *rootOptions) *cobra.Command {
 	var o memoryOwnerOptions
-	cmd := &cobra.Command{Use: "init", Short: "Explicitly initialize the project-local SQLite memory pipeline", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
+	var yes, previewOnly, interactive bool
+	var expected uint64
+	cmd := &cobra.Command{Use: "init", Short: "Explicitly initialize the fixed pipeline root; --preview is read-only", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
+		if previewOnly && (yes || interactive) {
+			return memory.ErrInvalidInput
+		}
 		owner, project, err := pipelineProject(rootOptions, o)
 		if err != nil {
+			return err
+		}
+		resolution, err := o.resolveProject(rootOptions, true)
+		if err != nil {
+			return err
+		}
+		if cmd.Flags().Changed("expected-revision") && resolution.Revision != expected {
+			return memory.ErrProjectStale
+		}
+		plan := map[string]any{"operation": "pipeline-init", "projectId": owner.ProjectID, "pipelineRoot": project, "path": filepath.Join(project, ".agent-manager", "memory.db"), "revision": resolution.Revision}
+		if previewOnly {
+			return json.NewEncoder(cmd.OutOrStdout()).Encode(plan)
+		}
+		if interactive {
+			if err = json.NewEncoder(cmd.OutOrStdout()).Encode(plan); err != nil {
+				return err
+			}
+			confirmed, e := confirmMemoryPlan(cmd, yes)
+			if e != nil {
+				return e
+			}
+			if !confirmed {
+				return memory.ErrNotConfirmed
+			}
+		}
+		// Compatibility: invoking init --project is itself the explicit initialization
+		// command, as before. --yes makes this intent explicit; neither path prompts.
+		projectOwner := memory.Owner{Kind: memory.OwnerProject, ProjectID: owner.ProjectID}
+		if err = resolution.Revalidate(cmd.Context(), memory.Access{ReadOwners: []memory.Owner{projectOwner}, WriteOwners: []memory.Owner{projectOwner}}); err != nil {
 			return err
 		}
 		store, err := memorypipeline.InitializeProject(project)
@@ -321,13 +356,15 @@ func newMemoryPipelineInitCommand(rootOptions *rootOptions) *cobra.Command {
 			return err
 		}
 		defer store.Close()
-		return json.NewEncoder(cmd.OutOrStdout()).Encode(struct {
-			ProjectID string `json:"projectId"`
-			Path      string `json:"path"`
-			FTS5      bool   `json:"fts5"`
-		}{owner.ProjectID, store.Path(), store.FTS5Available()})
+		plan["fts5"] = store.FTS5Available()
+		plan["initialized"] = true
+		return json.NewEncoder(cmd.OutOrStdout()).Encode(plan)
 	}}
 	o.flags(cmd)
+	cmd.Flags().BoolVar(&yes, "yes", false, "explicitly confirm initialization (legacy init --project remains non-interactive)")
+	cmd.Flags().BoolVar(&previewOnly, "preview", false, "show fixed pipelineRoot and revision without creating state")
+	cmd.Flags().BoolVar(&interactive, "confirm", false, "display the plan and require y; refusal/EOF is a nonzero error")
+	cmd.Flags().Uint64Var(&expected, "expected-revision", 0, "require the registry revision displayed by --preview")
 	_ = cmd.MarkFlagRequired("project")
 	return cmd
 }
@@ -336,11 +373,11 @@ func newMemoryPipelineImportCommand(rootOptions *rootOptions) *cobra.Command {
 	var o memoryOwnerOptions
 	var sources memoryEvidenceSourceOptions
 	cmd := &cobra.Command{Use: "import", Short: "Import references to Agent Manager runs and explicitly selected Codex/Pi sessions", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
-		owner, project, err := pipelineProject(rootOptions, o)
+		owner, _, err := pipelineProject(rootOptions, o)
 		if err != nil {
 			return err
 		}
-		store, provider, err := openPipelineAndRunProvider(project, owner, sources)
+		store, provider, err := openPipelineAndRunProvider(rootOptions, o, sources)
 		if err != nil {
 			return err
 		}
@@ -369,11 +406,11 @@ func newMemoryPipelineExtractCommand(rootOptions *rootOptions) *cobra.Command {
 	var o memoryOwnerOptions
 	var sources memoryEvidenceSourceOptions
 	cmd := &cobra.Command{Use: "extract <evidence-id>", Short: "Extract one imported source reference and consolidate its derived memory", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
-		owner, project, err := pipelineProject(rootOptions, o)
+		owner, _, err := pipelineProject(rootOptions, o)
 		if err != nil {
 			return err
 		}
-		store, provider, err := openPipelineAndRunProvider(project, owner, sources)
+		store, provider, err := openPipelineAndRunProvider(rootOptions, o, sources)
 		if err != nil {
 			return err
 		}
@@ -405,11 +442,11 @@ func newMemoryPipelineConsolidateCommand(rootOptions *rootOptions) *cobra.Comman
 	var o memoryOwnerOptions
 	var sources memoryEvidenceSourceOptions
 	cmd := &cobra.Command{Use: "consolidate", Short: "Re-extract imported evidence and refresh project derived memory", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
-		owner, project, err := pipelineProject(rootOptions, o)
+		owner, _, err := pipelineProject(rootOptions, o)
 		if err != nil {
 			return err
 		}
-		store, provider, err := openPipelineAndRunProvider(project, owner, sources)
+		store, provider, err := openPipelineAndRunProvider(rootOptions, o, sources)
 		if err != nil {
 			return err
 		}
@@ -452,7 +489,7 @@ func newMemoryPipelineSearchCommand(rootOptions *rootOptions) *cobra.Command {
 		if err != nil {
 			return err
 		}
-		store, err := memorypipeline.OpenProjectStore(project)
+		store, err := openResolvedPipelineStore(rootOptions, o, project, true)
 		if err != nil {
 			return err
 		}
@@ -476,7 +513,7 @@ func newMemoryPipelineSummaryCommand(rootOptions *rootOptions) *cobra.Command {
 		if err != nil {
 			return err
 		}
-		store, err := memorypipeline.OpenProjectStore(project)
+		store, err := openResolvedPipelineStore(rootOptions, o, project, true)
 		if err != nil {
 			return err
 		}
@@ -496,11 +533,11 @@ func newMemoryPipelineEvidenceCommand(rootOptions *rootOptions) *cobra.Command {
 	var o memoryOwnerOptions
 	var sources memoryEvidenceSourceOptions
 	cmd := &cobra.Command{Use: "evidence <evidence-id>", Short: "Explicitly open one source run through its provider", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
-		owner, project, err := pipelineProject(rootOptions, o)
+		owner, _, err := pipelineProject(rootOptions, o)
 		if err != nil {
 			return err
 		}
-		store, provider, err := openPipelineAndRunProvider(project, owner, sources)
+		store, provider, err := openPipelineAndRunProvider(rootOptions, o, sources, true)
 		if err != nil {
 			return err
 		}
@@ -538,7 +575,7 @@ func newMemoryPipelineProposalCreateCommand(rootOptions *rootOptions) *cobra.Com
 		if err != nil {
 			return err
 		}
-		store, err := memorypipeline.OpenProjectStore(project)
+		store, err := openResolvedPipelineStore(rootOptions, o, project, false)
 		if err != nil {
 			return err
 		}
@@ -561,7 +598,7 @@ func newMemoryPipelineProposalListCommand(rootOptions *rootOptions) *cobra.Comma
 		if err != nil {
 			return err
 		}
-		store, err := memorypipeline.OpenProjectStore(project)
+		store, err := openResolvedPipelineStore(rootOptions, o, project, true)
 		if err != nil {
 			return err
 		}
@@ -585,7 +622,7 @@ func newMemoryPipelineProposalAcceptCommand(rootOptions *rootOptions) *cobra.Com
 		if err != nil {
 			return err
 		}
-		store, err := memorypipeline.OpenProjectStore(project)
+		store, err := openResolvedPipelineStore(rootOptions, o, project, false)
 		if err != nil {
 			return err
 		}
@@ -631,7 +668,7 @@ func newMemoryPipelineProposalRejectCommand(rootOptions *rootOptions) *cobra.Com
 		if err != nil {
 			return err
 		}
-		store, err := memorypipeline.OpenProjectStore(project)
+		store, err := openResolvedPipelineStore(rootOptions, o, project, false)
 		if err != nil {
 			return err
 		}
@@ -666,7 +703,7 @@ func newMemoryPipelineProposalReconcileCommand(rootOptions *rootOptions) *cobra.
 		if err != nil {
 			return err
 		}
-		store, err := memorypipeline.OpenProjectStore(project)
+		store, err := openResolvedPipelineStore(rootOptions, o, project, false)
 		if err != nil {
 			return err
 		}
@@ -693,15 +730,24 @@ func pipelineProject(rootOptions *rootOptions, options memoryOwnerOptions) (memo
 	if options.project == "" || options.user != "" || options.agent != "" || options.session != "" {
 		return memory.Owner{}, "", fmt.Errorf("select exactly one project with --project; user, agent, and session owners are not supported")
 	}
-	registry, err := projectRegistry(rootOptions, options.registry)
+	resolution, err := options.resolveProject(rootOptions, false)
 	if err != nil {
 		return memory.Owner{}, "", err
 	}
-	identity, err := registry.Lookup(options.project)
-	if err != nil {
-		return memory.Owner{}, "", memory.SafeError(err)
+	if len(resolution.Projects) == 0 {
+		return memory.Owner{}, "", memory.ErrProjectUnresolved
 	}
-	return memory.Owner{Kind: memory.OwnerProject, ProjectID: identity.ID}, identity.Directory, nil
+	owner := memory.Owner{Kind: memory.OwnerProject, ProjectID: resolution.Projects[0].ID}
+	for _, p := range resolution.Projects {
+		if p.ID != owner.ProjectID {
+			return memory.Owner{}, "", memory.ErrProjectAmbiguous
+		}
+	}
+	// A command operates on one DB even when several targets belong to it.
+	single := resolution
+	single.Projects = single.Projects[:1]
+	dataRoot, err := single.PipelineDirectory()
+	return owner, dataRoot, err
 }
 
 type memoryEvidenceSourceOptions struct{ codexDirectory, piDirectory string }
@@ -711,8 +757,19 @@ func (o *memoryEvidenceSourceOptions) flags(cmd *cobra.Command) {
 	cmd.Flags().StringVar(&o.piDirectory, "pi-sessions-dir", "", "explicit read-only Pi sessions directory for imported native evidence")
 }
 
-func openPipelineAndRunProvider(project string, owner memory.Owner, sources memoryEvidenceSourceOptions) (*memorypipeline.Store, *memorypipeline.CompositeRunEvidenceProvider, error) {
-	store, err := memorypipeline.OpenProjectStore(project)
+func openPipelineAndRunProvider(rootOptions *rootOptions, options memoryOwnerOptions, sources memoryEvidenceSourceOptions, readOnly ...bool) (*memorypipeline.Store, *memorypipeline.CompositeRunEvidenceProvider, error) {
+	owner, project, err := pipelineProject(rootOptions, options)
+	if err != nil {
+		return nil, nil, err
+	}
+	registry, err := projectRegistry(rootOptions, options.registry)
+	if err != nil {
+		return nil, nil, err
+	}
+	resolver := memory.NewProjectResolver(registry)
+	access := memory.Access{ReadOwners: []memory.Owner{owner}}
+
+	store, err := openResolvedPipelineStore(rootOptions, options, project, len(readOnly) > 0 && readOnly[0])
 	if err != nil {
 		return nil, nil, err
 	}
@@ -726,6 +783,7 @@ func openPipelineAndRunProvider(project string, owner memory.Owner, sources memo
 		_ = store.Close()
 		return nil, nil, err
 	}
+	managerProvider.BindProjectResolver(resolver, access)
 	providers := []memorypipeline.RunEvidenceProvider{managerProvider}
 	if sources.codexDirectory != "" {
 		provider, err := memorypipeline.NewCodexRolloutProvider(sources.codexDirectory, owner.ProjectID, project)
@@ -733,6 +791,7 @@ func openPipelineAndRunProvider(project string, owner memory.Owner, sources memo
 			_ = store.Close()
 			return nil, nil, err
 		}
+		provider.BindProjectResolver(resolver, access)
 		providers = append(providers, provider)
 	}
 	if sources.piDirectory != "" {
@@ -741,6 +800,7 @@ func openPipelineAndRunProvider(project string, owner memory.Owner, sources memo
 			_ = store.Close()
 			return nil, nil, err
 		}
+		provider.BindProjectResolver(resolver, access)
 		providers = append(providers, provider)
 	}
 	provider, err := memorypipeline.NewCompositeRunEvidenceProvider(providers...)
@@ -749,4 +809,39 @@ func openPipelineAndRunProvider(project string, owner memory.Owner, sources memo
 		return nil, nil, err
 	}
 	return store, provider, nil
+}
+
+func openResolvedPipelineStore(rootOptions *rootOptions, options memoryOwnerOptions, project string, readOnly bool) (*memorypipeline.Store, error) {
+	resolution, err := options.resolveProject(rootOptions, !readOnly)
+	if err != nil {
+		return nil, err
+	}
+	single := resolution
+	single.Projects = single.Projects[:1]
+	actual, err := single.PipelineDirectory()
+	if err != nil {
+		return nil, err
+	}
+	if actual != project {
+		return nil, memory.ErrProjectStale
+	}
+	var store *memorypipeline.Store
+	if readOnly {
+		store, err = memorypipeline.OpenProjectStoreReadOnly(actual)
+	} else {
+		store, err = memorypipeline.OpenProjectStore(actual)
+	}
+	if err != nil {
+		return nil, err
+	}
+	owner := memory.Owner{Kind: memory.OwnerProject, ProjectID: resolution.Projects[0].ID}
+	access := memory.Access{ReadOwners: []memory.Owner{owner}, WriteOwners: []memory.Owner{owner}}
+	store.SetProjectBoundary(func() error {
+		if err := resolution.Revalidate(context.Background(), access); err != nil {
+			return err
+		}
+		_, err := single.PipelineDirectory()
+		return err
+	})
+	return store, nil
 }

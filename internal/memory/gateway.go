@@ -17,8 +17,10 @@ import (
 type Access struct {
 	// AllowWeakWrites explicitly opts into operations without CAS or receipts.
 	AllowWeakWrites bool
-	ReadOwners      []Owner
-	WriteOwners     []Owner
+	// ProjectCheck revalidates a host-bound resolution before provider access.
+	ProjectCheck func(write bool) error
+	ReadOwners   []Owner
+	WriteOwners  []Owner
 }
 type RetrievalPolicy struct {
 	MaxResults   int     `json:"maxResults" yaml:"maxResults"`
@@ -45,7 +47,7 @@ func NewGateway(p StructuredProvider, access Access, policy RetrievalPolicy) (*G
 			}
 		}
 	}
-	return &Gateway{provider: p, access: Access{AllowWeakWrites: access.AllowWeakWrites, ReadOwners: append([]Owner(nil), access.ReadOwners...), WriteOwners: append([]Owner(nil), access.WriteOwners...)}, policy: policy}, nil
+	return &Gateway{provider: p, access: Access{ProjectCheck: access.ProjectCheck, AllowWeakWrites: access.AllowWeakWrites, ReadOwners: append([]Owner(nil), access.ReadOwners...), WriteOwners: append([]Owner(nil), access.WriteOwners...)}, policy: policy}, nil
 }
 func (g *Gateway) authorize(owner Owner, write bool) error {
 	if g == nil {
@@ -60,6 +62,9 @@ func (g *Gateway) authorize(owner Owner, write bool) error {
 	}
 	for _, allowed := range owners {
 		if owner == allowed {
+			if g.access.ProjectCheck != nil {
+				return g.access.ProjectCheck(write)
+			}
 			return nil
 		}
 	}
@@ -337,7 +342,7 @@ func SafeError(err error) error {
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return ErrCanceled
 	}
-	for _, category := range []error{ErrAuthentication, ErrCanceled, ErrOwnershipDenied, ErrInvalidInput, ErrUnsupported, ErrNotFound, ErrConflict, ErrNotConfirmed, ErrOutcomeUnknown, ErrNotCommitted, ErrUnavailable} {
+	for _, category := range []error{ErrProjectStale, ErrProjectUnresolved, ErrProjectAmbiguous, ErrAuthentication, ErrCanceled, ErrOwnershipDenied, ErrInvalidInput, ErrUnsupported, ErrNotFound, ErrConflict, ErrNotConfirmed, ErrOutcomeUnknown, ErrNotCommitted, ErrUnavailable} {
 		if errors.Is(err, category) {
 			return category
 		}
@@ -379,6 +384,12 @@ func DiagnosticCategory(err error) string {
 	}
 	safe := SafeError(err)
 	switch safe {
+	case ErrProjectStale:
+		return "stale"
+	case ErrProjectUnresolved:
+		return "unresolved"
+	case ErrProjectAmbiguous:
+		return "ambiguous"
 	case ErrAuthentication:
 		return "authentication"
 	case ErrCanceled:

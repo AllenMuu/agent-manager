@@ -71,6 +71,7 @@ type RunEvidence struct {
 	SourceDigest     string              `json:"sourceDigest,omitempty"`
 	Events           []EvidenceEvent     `json:"events,omitempty"`
 	Procedures       []ProcedureEvidence `json:"procedures,omitempty"`
+	WorkspaceCWD     string              `json:"workspaceCwd,omitempty"`
 	projectRoot      string
 }
 
@@ -103,9 +104,10 @@ type EvidenceEvent struct {
 // root matching is exact after absolute-path cleaning; the store itself remains
 // the sole owner of the records and audit events.
 type AgentManagerRunProvider struct {
-	store       *run.Store
-	projectID   string
-	projectRoot string
+	store        *run.Store
+	projectID    string
+	projectRoot  string
+	projectCheck func(string) error
 }
 
 func NewAgentManagerRunProvider(store *run.Store, projectID, projectRoot string) (*AgentManagerRunProvider, error) {
@@ -132,8 +134,13 @@ func (p *AgentManagerRunProvider) Discover(ctx context.Context, projectID string
 	}
 	refs := make([]RunEvidenceRef, 0, len(records))
 	for _, record := range records {
-		if !samePath(record.ProjectRoot, p.projectRoot) || !terminal(record.Status) {
+		if !terminal(record.Status) || p.projectCheck == nil && !samePath(record.ProjectRoot, p.projectRoot) {
 			continue
+		}
+		if p.projectCheck != nil {
+			if err := p.projectCheck(record.ProjectRoot); err != nil {
+				return nil, err
+			}
 		}
 		events, err := p.store.Events(record.ID)
 		if err != nil {
@@ -161,8 +168,13 @@ func (p *AgentManagerRunProvider) Read(ctx context.Context, ref RunEvidenceRef) 
 	if err != nil {
 		return RunEvidence{}, fmt.Errorf("read source run: %w", err)
 	}
-	if !samePath(record.ProjectRoot, p.projectRoot) || !terminal(record.Status) {
+	if !terminal(record.Status) || p.projectCheck == nil && !samePath(record.ProjectRoot, p.projectRoot) {
 		return RunEvidence{}, ErrEvidenceNotFound
+	}
+	if p.projectCheck != nil {
+		if err := p.projectCheck(record.ProjectRoot); err != nil {
+			return RunEvidence{}, err
+		}
 	}
 	events, err := p.store.Events(record.ID)
 	if err != nil {
@@ -198,8 +210,9 @@ func evidenceFromRun(record run.Record, events []run.AuditRecord, projectID stri
 	sort.Strings(controlNames)
 	controlNames = compactStrings(controlNames)
 	result := RunEvidence{
-		Ref:    RunEvidenceRef{ProjectID: projectID, Runtime: record.Runtime, NativeRunID: record.ID, SourceRef: "agent-manager://runs/" + record.ID, CreatedAt: record.CreatedAt.UTC(), Status: ImportCompleted},
-		Status: string(record.Status), UpdatedAt: record.UpdatedAt.UTC(), PolicyID: record.Policy.PolicyID, PolicyVersion: record.Policy.Version,
+		Ref:          RunEvidenceRef{ProjectID: projectID, Runtime: record.Runtime, NativeRunID: record.ID, SourceRef: "agent-manager://runs/" + record.ID, CreatedAt: record.CreatedAt.UTC(), Status: ImportCompleted},
+		WorkspaceCWD: record.ProjectRoot,
+		Status:       string(record.Status), UpdatedAt: record.UpdatedAt.UTC(), PolicyID: record.Policy.PolicyID, PolicyVersion: record.Policy.Version,
 		PolicyControls: controlNames, Termination: record.TerminationReason,
 		Events: make([]EvidenceEvent, 0, len(events)),
 	}
