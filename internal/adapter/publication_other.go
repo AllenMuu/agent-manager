@@ -12,8 +12,9 @@ var _ anchoredPublicationDirectory = (*unsupportedPublicationDirectory)(nil)
 
 type unsupportedPublicationDirectory struct{}
 
-func (*unsupportedPublicationDirectory) Close() error  { return nil }
-func (*unsupportedPublicationDirectory) Current() bool { return false }
+func (*unsupportedPublicationDirectory) CreatedPaths() []string { return nil }
+func (*unsupportedPublicationDirectory) Close() error           { return nil }
+func (*unsupportedPublicationDirectory) Current() bool          { return false }
 func (*unsupportedPublicationDirectory) Exists(string) (bool, error) {
 	return false, errors.New("unsupported")
 }

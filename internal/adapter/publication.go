@@ -26,15 +26,31 @@ type anchoredPublicationDirectory interface {
 	RenameFrom(source, name string) error
 	NewStage() (anchoredPublicationStage, error)
 	Path() string
+	CreatedPaths() []string
 }
 
 type anchoredPublicationStage interface {
 	Close() error
+	ClosePreserving() error
 	MoveFrom(name string) error
 	Matches(backup string) bool
 	RestoreAs(name string) error
 	Discard() error
 	Path() string
+}
+
+// cleanupFailure keeps cleanup errors visible and prevents link fallback from
+// hiding an incomplete close. It still unwraps the original error.
+type cleanupFailure struct{ err error }
+
+func (e *cleanupFailure) Error() string { return e.err.Error() }
+func (e *cleanupFailure) Unwrap() error { return e.err }
+
+func reportCleanupError(err error) error {
+	if err == nil {
+		return nil
+	}
+	return &cleanupFailure{err: err}
 }
 
 // linkCreationFailure marks failures originating at the link creation step.
@@ -51,12 +67,20 @@ func markLinkCreationFailure(err error) error {
 	return err
 }
 
-func publishLink(project, destination, source string, replace bool, snapshot operation.Snapshot, beforeStageMove func(string) error, beforeRemove, beforeFinalPublish, beforeDiscard func() error) error {
+func publishLink(project, destination, source string, replace bool, snapshot operation.Snapshot, beforeStageMove func(string) error, beforeRemove, beforeFinalPublish, beforeDiscard func() error) (result error) {
 	parent, err := openAnchoredPublicationDirectory(project, filepath.Dir(destination))
 	if err != nil {
 		return err
 	}
-	defer parent.Close()
+	defer func() {
+		closeErr := parent.Close()
+		if result != nil && len(parent.CreatedPaths()) > 0 {
+			result = errors.Join(result, fmt.Errorf("created parent paths may remain (identity or location may have changed): %v", parent.CreatedPaths()))
+		}
+		if result != nil {
+			result = errors.Join(result, reportCleanupError(closeErr))
+		}
+	}()
 
 	name := filepath.Base(destination)
 	if !replace {
@@ -91,20 +115,20 @@ func publishLink(project, destination, source string, replace bool, snapshot ope
 	stageClosed := false
 	defer func() {
 		if !stageClosed {
-			_ = stage.Close()
+			result = errors.Join(result, reportCleanupError(stage.ClosePreserving()), fmt.Errorf("stage may remain or have moved: %s", filepath.Dir(stage.Path())))
 		}
 	}()
 	if beforeStageMove != nil {
 		if err := beforeStageMove(stage.Path()); err != nil {
-			closeErr := stage.Close()
+			closeErr := stage.ClosePreserving()
 			stageClosed = true
-			return errors.Join(err, closeErr)
+			return errors.Join(err, reportCleanupError(closeErr), fmt.Errorf("stage may remain or have moved: %s", filepath.Dir(stage.Path())))
 		}
 	}
 	if err := stage.MoveFrom(name); err != nil {
-		_ = stage.Discard()
+		closeErr := stage.ClosePreserving()
 		stageClosed = true
-		return err
+		return errors.Join(err, reportCleanupError(closeErr), fmt.Errorf("stage may remain or have moved: %s", filepath.Dir(stage.Path())))
 	}
 
 	preserve := func(cause error) error {
@@ -116,11 +140,11 @@ func publishLink(project, destination, source string, replace bool, snapshot ope
 			if restoreErr := stage.RestoreAs(name); restoreErr != nil {
 				return &PreservedPathError{Path: destination, Err: errors.Join(cause, fmt.Errorf("preserve staged destination: %w (original remains at %s)", restoreErr, stage.Path()))}
 			}
-			if closeErr := stage.Close(); closeErr != nil {
-				return &PreservedPathError{Path: destination, Err: errors.Join(cause, closeErr)}
+			if closeErr := stage.ClosePreserving(); closeErr != nil {
+				return &PreservedPathError{Path: destination, Err: errors.Join(cause, reportCleanupError(closeErr))}
 			}
 			stageClosed = true
-			return &PreservedPathError{Path: destination, Err: errors.Join(cause, errStagePreserved)}
+			return &PreservedPathError{Path: destination, Err: errors.Join(cause, errStagePreserved, fmt.Errorf("stage may remain or have moved: %s", filepath.Dir(stage.Path())))}
 		}
 
 		recoveryBase := fmt.Sprintf("%s.skill-manager-recovery-%d", name, time.Now().UnixNano())
@@ -139,11 +163,11 @@ func publishLink(project, destination, source string, replace bool, snapshot ope
 			if restoreErr := stage.RestoreAs(recoveryName); restoreErr != nil {
 				return &PreservedPathError{Path: destination, Err: errors.Join(cause, fmt.Errorf("preserve staged destination: %w (original remains at %s)", restoreErr, stage.Path()))}
 			}
-			if closeErr := stage.Close(); closeErr != nil {
-				return &PreservedPathError{Path: destination, Err: errors.Join(cause, closeErr)}
+			if closeErr := stage.ClosePreserving(); closeErr != nil {
+				return &PreservedPathError{Path: destination, Err: errors.Join(cause, reportCleanupError(closeErr))}
 			}
 			stageClosed = true
-			return &PreservedPathError{Path: destination, Err: errors.Join(cause, errStagePreserved, fmt.Errorf("preserved staged destination at %s", filepath.Join(parent.Path(), recoveryName)))}
+			return &PreservedPathError{Path: destination, Err: errors.Join(cause, errStagePreserved, fmt.Errorf("preserved staged destination at %s; stage may remain or have moved: %s", filepath.Join(parent.Path(), recoveryName), filepath.Dir(stage.Path())))}
 		}
 	}
 

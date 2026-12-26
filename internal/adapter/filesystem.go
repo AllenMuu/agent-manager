@@ -512,7 +512,8 @@ func PlaceFilesystem(plan resource.PlacementPlan, options FilesystemPlacementOpt
 	} else {
 		publishErr = publishLink(options.Project, destination, source, conflict, before[0], options.BeforeStageMove, options.BeforeRemove, beforeLink, options.BeforeDiscard)
 		var linkFailure *linkCreationFailure
-		if mode == MaterializeAuto && errors.As(publishErr, &linkFailure) {
+		var cleanupErr *cleanupFailure
+		if mode == MaterializeAuto && errors.As(publishErr, &linkFailure) && !errors.As(publishErr, &cleanupErr) {
 			// The link publisher restores a reviewed conflict before returning a
 			// classified link-capability failure. Recheck the exact reviewed owner
 			// before attempting the copy fallback.

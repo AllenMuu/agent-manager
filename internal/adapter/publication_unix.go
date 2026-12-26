@@ -17,8 +17,9 @@ import (
 )
 
 type unixPublicationDirectory struct {
-	file *os.File
-	path string
+	file    *os.File
+	path    string
+	created []string
 }
 
 type unixPublicationStage struct {
@@ -39,6 +40,11 @@ func openAnchoredPublicationDirectoryNoCreate(project, path string) (anchoredPub
 }
 
 func openAnchoredPublicationDirectoryMode(project, path string, create bool) (anchoredPublicationDirectory, error) {
+	return openAnchoredPublicationDirectoryWithHook(project, path, create, nil)
+}
+
+// afterCreate lets tests exercise the mkdir/open replacement boundary.
+func openAnchoredPublicationDirectoryWithHook(project, path string, create bool, afterCreate func(string)) (anchoredPublicationDirectory, error) {
 	project, err := filepath.Abs(project)
 	if err != nil {
 		return nil, err
@@ -86,34 +92,43 @@ func openAnchoredPublicationDirectoryMode(project, path string, create bool) (an
 	if parentRel != "." {
 		components = append(components, strings.Split(parentRel, string(filepath.Separator))...)
 	}
+	created := []string{}
+	current := anchor
 	for _, component := range components {
 		if component == "" || component == "." {
 			continue
 		}
+		current = filepath.Join(current, component)
 		next, openErr := unix.Openat(fd, component, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 		if errors.Is(openErr, unix.ENOENT) {
 			if !create {
-				_ = unix.Close(fd)
-				return nil, errors.Join(ErrUnsafePath, os.ErrNotExist, fmt.Errorf("placement parent %q is missing", component))
+				closeErr := unix.Close(fd)
+				return nil, errors.Join(ErrUnsafePath, os.ErrNotExist, fmt.Errorf("placement parent %q is missing", component), reportCleanupError(closeErr))
 			}
 			if mkdirErr := unix.Mkdirat(fd, component, 0o755); mkdirErr != nil {
-				_ = unix.Close(fd)
+				closeErr := unix.Close(fd)
 				if errors.Is(mkdirErr, unix.EEXIST) {
-					return nil, errors.Join(ErrUnsafePath, errLateConflict, fmt.Errorf("placement parent %q appeared concurrently", component))
+					return nil, errors.Join(ErrUnsafePath, errLateConflict, fmt.Errorf("placement parent %q appeared concurrently; created paths may remain or have moved: %v", component, created), reportCleanupError(closeErr))
 				}
-				return nil, fmt.Errorf("create guarded placement parent %q: %w", component, mkdirErr)
+				return nil, errors.Join(fmt.Errorf("create guarded placement parent %q: %w; created paths may remain or have moved: %v", component, mkdirErr, created), reportCleanupError(closeErr))
+			}
+			created = append(created, current) // mkdir succeeded; object identity remains uncertain.
+			if afterCreate != nil {
+				afterCreate(current)
 			}
 			next, openErr = unix.Openat(fd, component, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 		}
 		if openErr != nil {
-			_ = unix.Close(fd)
-			return nil, errors.Join(ErrUnsafePath, fmt.Errorf("open guarded placement parent %q without following links: %w", component, openErr))
+			closeErr := unix.Close(fd)
+			return nil, errors.Join(ErrUnsafePath, fmt.Errorf("open guarded placement parent %q without following links: %w; created paths may remain or have moved: %v", component, openErr, created), reportCleanupError(closeErr))
 		}
 		_ = unix.Close(fd)
 		fd = next
 	}
-	return &unixPublicationDirectory{file: os.NewFile(uintptr(fd), abs), path: abs}, nil
+	return &unixPublicationDirectory{file: os.NewFile(uintptr(fd), abs), path: abs, created: created}, nil
 }
+
+func (d *unixPublicationDirectory) CreatedPaths() []string { return d.created }
 
 func (d *unixPublicationDirectory) Close() error { return d.file.Close() }
 
@@ -196,14 +211,25 @@ func (d *unixPublicationDirectory) NewStage() (anchoredPublicationStage, error) 
 		}
 		fd, err := unix.Openat(int(d.file.Fd()), name, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 		if err != nil {
-			_ = unix.Unlinkat(int(d.file.Fd()), name, unix.AT_REMOVEDIR)
-			return nil, err
+			return nil, fmt.Errorf("open created stage: %w; stage may remain or have moved: %s", err, filepath.Join(d.path, name))
 		}
 		return &unixPublicationStage{parent: d, file: os.NewFile(uintptr(fd), filepath.Join(d.path, name)), name: name}, nil
 	}
 }
 
 func (d *unixPublicationDirectory) Path() string { return d.path }
+
+func (s *unixPublicationStage) ClosePreserving() error {
+	if s.closed {
+		return nil
+	}
+	s.closed = true
+	if !s.fileClosed {
+		s.fileClosed = true
+		return s.file.Close()
+	}
+	return nil
+}
 
 func (s *unixPublicationStage) Close() error {
 	if s.closed {

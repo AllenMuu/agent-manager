@@ -19,6 +19,7 @@ import (
 type windowsPublicationDirectory struct {
 	path    string
 	handles []windows.Handle
+	created []string
 }
 
 type windowsPublicationStage struct {
@@ -49,10 +50,13 @@ func openAnchoredPublicationDirectoryMode(path string, create bool) (anchoredPub
 	}
 	current := root
 	handles := make([]windows.Handle, 0, 8)
-	closeHandles := func() {
+	created := []string{}
+	closeHandles := func() error {
+		var result error
 		for i := len(handles) - 1; i >= 0; i-- {
-			_ = windows.CloseHandle(handles[i])
+			result = errors.Join(result, windows.CloseHandle(handles[i]))
 		}
+		return result
 	}
 	openCurrent := func() error {
 		handle, openErr := openWindowsDirectoryNoFollow(current)
@@ -72,20 +76,24 @@ func openAnchoredPublicationDirectoryMode(path string, create bool) (anchoredPub
 		}
 		current = filepath.Join(current, component)
 		if create {
-			if err := os.Mkdir(current, 0o755); err != nil && !errors.Is(err, os.ErrExist) {
-				closeHandles()
-				return nil, fmt.Errorf("create guarded placement parent %q: %w", component, err)
+			if err := os.Mkdir(current, 0o755); err != nil {
+				if !errors.Is(err, os.ErrExist) {
+					closeErr := closeHandles()
+					return nil, errors.Join(fmt.Errorf("create guarded placement parent %q: %w; created paths may remain or have moved: %v", component, err, created), reportCleanupError(closeErr))
+				}
+			} else {
+				created = append(created, current)
 			}
 		} else if _, err := os.Lstat(current); err != nil {
-			closeHandles()
-			return nil, errors.Join(ErrUnsafePath, os.ErrNotExist, fmt.Errorf("placement parent %q is missing", component))
+			closeErr := closeHandles()
+			return nil, errors.Join(ErrUnsafePath, os.ErrNotExist, fmt.Errorf("placement parent %q is missing", component), reportCleanupError(closeErr))
 		}
 		if err := openCurrent(); err != nil {
-			closeHandles()
-			return nil, errors.Join(ErrUnsafePath, fmt.Errorf("open guarded placement parent %q without following links: %w", component, err))
+			closeErr := closeHandles()
+			return nil, errors.Join(ErrUnsafePath, fmt.Errorf("open guarded placement parent %q without following links: %w; created paths may remain or have moved: %v", component, err, created), reportCleanupError(closeErr))
 		}
 	}
-	return &windowsPublicationDirectory{path: abs, handles: handles}, nil
+	return &windowsPublicationDirectory{path: abs, handles: handles, created: created}, nil
 }
 
 func openWindowsDirectoryNoFollow(path string) (windows.Handle, error) {
@@ -116,6 +124,8 @@ func openWindowsDirectoryNoFollow(path string) (windows.Handle, error) {
 	}
 	return handle, nil
 }
+
+func (d *windowsPublicationDirectory) CreatedPaths() []string { return d.created }
 
 func (d *windowsPublicationDirectory) Close() error {
 	var result error
@@ -186,6 +196,8 @@ func (d *windowsPublicationDirectory) NewStage() (anchoredPublicationStage, erro
 }
 
 func (d *windowsPublicationDirectory) Path() string { return d.path }
+
+func (s *windowsPublicationStage) ClosePreserving() error { s.closed = true; return nil }
 
 func (s *windowsPublicationStage) Close() error {
 	if s.closed {

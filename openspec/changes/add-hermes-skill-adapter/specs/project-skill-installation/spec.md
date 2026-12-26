@@ -13,3 +13,10 @@ The system SHALL preserve `auto`, `symlink-only`, and `copy-only` behavior. Auto
 #### Scenario: Destination is occupied by another version
 - **WHEN** an installation selects a different version for an occupied target path in the same scope
 - **THEN** it reports the conflict and requires the existing explicit replacement confirmation
+
+### Requirement: Preserve uncertain publication remnants on failure
+When guarded publication fails and safe removal cannot be established, the system SHALL preserve uncertain parent directories and staging contents and report their possible locations without treating those locations as cleanup authority. The original error SHALL remain inspectable and failure SHALL NOT be reported as a successful installation.
+
+#### Scenario: Final validation fails after a copy candidate is staged
+- **WHEN** final validation fails after a copy candidate was staged and safe removal cannot be established
+- **THEN** the candidate and uncertain directories remain, the failure reports their possible location, and no successful installation is recorded

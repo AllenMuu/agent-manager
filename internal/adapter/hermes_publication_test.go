@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/AllenMuu/skill-manager/internal/adapter"
@@ -61,8 +62,8 @@ func TestHermesPublicationRejectsNativeRootChangeBeforePublish(t *testing.T) {
 	plan := resource.PlacementPlan{Resource: resource.ManagedResource{Version: "v1", ID: "demo", Kind: resource.Skill, Provenance: resource.Provenance{Source: source}}}
 	options := adapter.FilesystemPlacementOptions{Project: project, Target: adapter.Hermes, Destination: destination, Journal: operation.New(filepath.Join(t.TempDir(), "journal.json")), Confirm: func(operation.Plan) bool { return true }, BeforeFinalPublish: func() error { return os.Rename(filepath.Join(project, ".git"), filepath.Join(project, ".git-old")) }}
 	options.HermesProjectEntry = ".hermes/skills"
-	if _, err := adapter.PlaceFilesystem(plan, options); !errors.Is(err, adapter.ErrUnsafePath) {
-		t.Fatalf("changed root = %v", err)
+	if _, err := adapter.PlaceFilesystem(plan, options); !errors.Is(err, adapter.ErrUnsafePath) || !strings.Contains(err.Error(), filepath.Join(project, ".hermes", "skills")) {
+		t.Fatalf("changed root must report preserved parent: %v", err)
 	}
 	if _, err := os.Lstat(destination); !os.IsNotExist(err) {
 		t.Fatalf("destination was published: %v", err)
@@ -109,11 +110,18 @@ func TestHermesPublicationRootChangePreservesOtherEntryAcrossModes(t *testing.T)
 				options.BeforeLink = func() error { return adapter.ErrLinkUnavailable }
 			}
 			plan := resource.PlacementPlan{Resource: resource.ManagedResource{Version: "v1", ID: "demo", Kind: resource.Skill, Provenance: resource.Provenance{Source: source}}}
-			if _, err := adapter.PlaceFilesystem(plan, options); !errors.Is(err, adapter.ErrUnsafePath) {
-				t.Fatalf("changed root = %v", err)
+			if _, err := adapter.PlaceFilesystem(plan, options); !errors.Is(err, adapter.ErrUnsafePath) || !strings.Contains(err.Error(), ".skill-manager-replace-") {
+				t.Fatalf("changed root must report preserved stage: %v", err)
 			}
 			if _, err := os.Lstat(destination); !os.IsNotExist(err) {
 				t.Fatalf("destination was published: %v", err)
+			}
+			stages, err := filepath.Glob(filepath.Join(filepath.Dir(destination), ".skill-manager-replace-*", "skill-copy", "SKILL.md"))
+			if err != nil || len(stages) != 1 {
+				t.Fatalf("candidate evidence: %v, %v", stages, err)
+			}
+			if got, err := os.ReadFile(stages[0]); err != nil || string(got) != "source" {
+				t.Fatalf("candidate = %q, %v", got, err)
 			}
 			if got, err := os.ReadFile(filepath.Join(other, "SKILL.md")); err != nil || string(got) != "other" {
 				t.Fatalf("other entry = %q, %v", got, err)
